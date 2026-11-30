@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Floop's Reaper Scripts" commit="8e5f0a3baf4286c5f91007498b41ee7b245f6bac">
+<index version="1" name="Floop's Reaper Scripts" commit="a42a0a7e0d57d1b7e24ad55803b5352d66bd2ce3">
   <category name="effects/floop-chrominator">
     <reapack name="floop-chrominator.jsfx" type="effect" desc="Floop Chrominator (Stereo Analog Saturator)">
       <version name="1.1.0" author="Floop-s" time="2026-01-12T13:21:00Z">
@@ -374,8 +374,7 @@ GFX: Re-engineered Goniometer rendering for true lossless visualization of every
 \widowctrl\hyphauto
 
 {\pard \ql \f0 \sa180 \li0 \fi0 Per-track notes system for REAPER.\par}
-{\pard \ql \f0 \sa180 \li0 \fi0 Allows writing, viewing, and managing notes for each track. Notes are automatically saved and recalled when switching tracks.\par}
-{\pard \ql \f0 \sa180 \li0 \fi0 V2.0: Massive update! No more background startup script needed. You can safely remove the old Floop Startup script from your SWS Startup actions if you had it configured.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Allows writing, viewing, and managing notes for each track, including the Master Track. Notes are automatically saved and recalled when switching tracks.\par}
 {\pard \ql \f0 \sa180 \li0 \fi0 Requires:\par}
 {\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab ReaImGui (ReaTeam Extensions repository), v0.10.2 or newer\sa180\par}
 {\pard \ql \f0 \sa180 \li0 \fi0 Dynamically generates a companion JSFX (FloopNoteReader) to display notes in the Track Control Panel.\par}
@@ -444,6 +443,12 @@ GFX: Re-engineered Goniometer rendering for true lossless visualization of every
         <changelog><![CDATA[+ V2.1.2
 + Improved dynamic theme engine: fixes light theme bug on modern defaults and drastically reduces CPU usage.]]></changelog>
         <source main="main">https://github.com/floop-s/floops-reaper-scripts/raw/c5b45af47bb162495bd131fe2f9a4822e2b37cf3/scripts/floop-scratchpad/floop-scratchpad.lua</source>
+      </version>
+      <version name="2.2.0" author="Floop-s" time="2026-11-30T20:20:41Z">
+        <changelog><![CDATA[+ Master Track support and multi-tab autosave safety.
++ Undo-safe Clear All, track duplication/template persistence, and rename-safe JSFX.
++ Upgraded Dynamic Theme Engine (dark/light) and UTF-8 JSFX wrapping fixes.]]></changelog>
+        <source main="main">https://github.com/floop-s/floops-reaper-scripts/raw/a42a0a7e0d57d1b7e24ad55803b5352d66bd2ce3/scripts/floop-scratchpad/floop-scratchpad.lua</source>
       </version>
     </reapack>
   </category>
