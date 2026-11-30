@@ -1,19 +1,17 @@
 -- Floop Scratchpad - Per-track notes system for REAPER.
 -- @description Floop Scratchpad: per-track notes system
--- @version 2.1.2
+-- @version 2.2.0
 -- @author Floop-s
 -- @license GPL-3.0
 -- @changelog
---   + V2.1.2
---   + Improved dynamic theme engine: fixes light theme bug on modern defaults and drastically reduces CPU usage.
+--   + Master Track support and multi-tab autosave safety.
+--   + Undo-safe Clear All, track duplication/template persistence, and rename-safe JSFX.
+--   + Upgraded Dynamic Theme Engine (dark/light) and UTF-8 JSFX wrapping fixes.
 -- @about
 --   Per-track notes system for REAPER.
 --
---   Allows writing, viewing, and managing notes for each track.
+--   Allows writing, viewing, and managing notes for each track, including the Master Track.
 --   Notes are automatically saved and recalled when switching tracks.
---
---   V2.0: Massive update! No more background startup script needed. 
---   You can safely remove the old Floop Startup script from your SWS Startup actions if you had it configured.
 --
 --   Requires:
 --     - ReaImGui (ReaTeam Extensions repository), v0.10.2 or newer
@@ -75,98 +73,203 @@ local THEME_COLORS = {
 local Theme = {
   colors = nil,
   special = nil,
-  last_bg_native = -1,
+  is_dark = true,
+  accent_override = nil,
+  last_theme_file = "",
+  last_bg_raw = nil,
+  last_txt_raw = nil,
+  last_poll_time = 0,
   _pushed_cols = 0,
   _pushed_vars = 0
 }
 
+local function clampByte(v)
+  if v < 0 then return 0 end
+  if v > 255 then return 255 end
+  return math.floor(v)
+end
+
 local function rgba(r, g, b, a)
-  return (math.floor(r) << 24) | (math.floor(g) << 16) | (math.floor(b) << 8) | math.floor(a * 255)
+  return (clampByte(r) << 24) | (clampByte(g) << 16) | (clampByte(b) << 8) | clampByte(a * 255)
 end
 
 local function mix(r1, g1, b1, r2, g2, b2, t)
   return r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t
 end
 
-local function GenerateDynamicTheme()
-  local bg_native = reaper.GetThemeColor("col_main_bg2", 0)
-  local text_native = reaper.GetThemeColor("col_main_text2", 0)
+local function luma(r, g, b)
+  return 0.299 * r + 0.587 * g + 0.114 * b
+end
 
+local function GenerateDynamicTheme(accent_override)
+  local raw_bg = reaper.GetThemeColor("col_main_bg2", 0)
+  local raw_txt = reaper.GetThemeColor("col_main_text2", 0)
+
+  local bg_native = raw_bg
+  if bg_native == -1 then bg_native = reaper.GetThemeColor("genlist_bg", 0) end
   if bg_native == -1 then bg_native = reaper.ColorToNative(27, 27, 27) end
-  if text_native == -1 then text_native = reaper.ColorToNative(232, 232, 232) end
 
   local bg_r, bg_g, bg_b = reaper.ColorFromNative(bg_native)
-  local txt_r, txt_g, txt_b = reaper.ColorFromNative(text_native)
+  local bg_l = luma(bg_r, bg_g, bg_b)
+  local is_dark = bg_l < 138
 
-  local luminance = (0.299 * bg_r + 0.587 * bg_g + 0.114 * bg_b)
-  local is_dark = luminance < 128
-
-  local txt_luminance = (0.299 * txt_r + 0.587 * txt_g + 0.114 * txt_b)
-  if is_dark and txt_luminance < 180 then
-    txt_r, txt_g, txt_b = 210, 212, 220
-  elseif (not is_dark) and txt_luminance > 80 then
-    txt_r, txt_g, txt_b = 40, 40, 40
+  local text_native = raw_txt
+  if text_native == -1 then text_native = reaper.GetThemeColor("genlist_fg", 0) end
+  local txt_r, txt_g, txt_b
+  if text_native == -1 then
+    if is_dark then txt_r, txt_g, txt_b = 232, 234, 240 else txt_r, txt_g, txt_b = 28, 30, 34 end
+  else
+    txt_r, txt_g, txt_b = reaper.ColorFromNative(text_native)
   end
 
-  local frame_r, frame_g, frame_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, is_dark and 0.05 or 0.10)
-  local hover_r, hover_g, hover_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, is_dark and 0.12 or 0.18)
-  local active_r, active_g, active_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, is_dark and 0.18 or 0.25)
-  local title_r, title_g, title_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, is_dark and 0.2 or 0.05)
+  -- Minimum text contrast
+  if math.abs(bg_l - luma(txt_r, txt_g, txt_b)) < 105 then
+    if is_dark then
+      txt_r, txt_g, txt_b = (bg_l > 95) and 245 or 228, (bg_l > 95) and 246 or 230, (bg_l > 95) and 250 or 236
+    else
+      txt_r, txt_g, txt_b = 28, 30, 34
+    end
+  end
 
-  -- Identità Floop Scratchpad: Forziamo l'arancione come colore accento
-  local acc_r, acc_g, acc_b = 255, 118, 2
+  local frame_r, frame_g, frame_b
+  local frame_h_r, frame_h_g, frame_h_b
+  local frame_a_r, frame_a_g, frame_a_b
+  local btn_r, btn_g, btn_b
+  local btn_h_r, btn_h_g, btn_h_b
+  local btn_a_r, btn_a_g, btn_a_b
+  local title_r, title_g, title_b
+  local title_a_r, title_a_g, title_a_b
+  local child_r, child_g, child_b
+  local scroll_bg_r, scroll_bg_g, scroll_bg_b
+  local scroll_r, scroll_g, scroll_b
+  local border_alpha
+
+  if is_dark then
+    frame_r, frame_g, frame_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.24)
+    frame_h_r, frame_h_g, frame_h_b       = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.08)
+    frame_a_r, frame_a_g, frame_a_b       = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.14)
+    btn_r, btn_g, btn_b                   = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.10)
+    btn_h_r, btn_h_g, btn_h_b             = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.18)
+    btn_a_r, btn_a_g, btn_a_b             = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.26)
+    title_r, title_g, title_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.28)
+    title_a_r, title_a_g, title_a_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.18)
+    child_r, child_g, child_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.15)
+    scroll_bg_r, scroll_bg_g, scroll_bg_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.20)
+    scroll_r, scroll_g, scroll_b          = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.25)
+    border_alpha = 0.18
+  else
+    frame_r, frame_g, frame_b             = mix(bg_r, bg_g, bg_b, 255, 255, 255, 0.65)
+    frame_h_r, frame_h_g, frame_h_b       = mix(bg_r, bg_g, bg_b, 255, 255, 255, 0.85)
+    frame_a_r, frame_a_g, frame_a_b       = 255, 255, 255
+    btn_r, btn_g, btn_b                   = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.08)
+    btn_h_r, btn_h_g, btn_h_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.15)
+    btn_a_r, btn_a_g, btn_a_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.22)
+    title_r, title_g, title_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.12)
+    title_a_r, title_a_g, title_a_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.18)
+    child_r, child_g, child_b             = mix(bg_r, bg_g, bg_b, 255, 255, 255, 0.35)
+    scroll_bg_r, scroll_bg_g, scroll_bg_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.06)
+    scroll_r, scroll_g, scroll_b          = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.28)
+    border_alpha = 0.28
+  end
+
+  local acc_r, acc_g, acc_b
+  if accent_override then
+    acc_r, acc_g, acc_b = accent_override[1], accent_override[2], accent_override[3]
+  else
+    local acc_native = reaper.GetThemeColor("col_mi_selbg", 0)
+    if acc_native == -1 then acc_native = reaper.GetThemeColor("col_seltrack", 0) end
+    if acc_native == -1 then
+      acc_r, acc_g, acc_b = is_dark and 41 or 24, is_dark and 140 or 112, is_dark and 206 or 184
+    else
+      acc_r, acc_g, acc_b = reaper.ColorFromNative(acc_native)
+    end
+    if math.abs(luma(acc_r, acc_g, acc_b) - bg_l) < 48 then
+      acc_r, acc_g, acc_b = is_dark and 41 or 24, is_dark and 140 or 112, is_dark and 206 or 184
+    end
+  end
 
   local colors = {
     [reaper.ImGui_Col_WindowBg()]             = rgba(bg_r, bg_g, bg_b, 1.0),
-    [reaper.ImGui_Col_ChildBg()]              = rgba(frame_r, frame_g, frame_b, 0.2),
-    [reaper.ImGui_Col_PopupBg()]              = rgba(bg_r, bg_g, bg_b, 0.95),
+    [reaper.ImGui_Col_ChildBg()]              = rgba(child_r, child_g, child_b, 1.0),
+    [reaper.ImGui_Col_PopupBg()]              = rgba(bg_r, bg_g, bg_b, 0.98),
     [reaper.ImGui_Col_Text()]                 = rgba(txt_r, txt_g, txt_b, 1.0),
-    [reaper.ImGui_Col_TextDisabled()]         = rgba(txt_r, txt_g, txt_b, 0.5),
+    [reaper.ImGui_Col_TextDisabled()]         = rgba(txt_r, txt_g, txt_b, 0.55),
+    [reaper.ImGui_Col_TextSelectedBg()]       = rgba(acc_r, acc_g, acc_b, 0.35),
     [reaper.ImGui_Col_TitleBg()]              = rgba(title_r, title_g, title_b, 1.0),
-    [reaper.ImGui_Col_TitleBgActive()]        = rgba(title_r, title_g, title_b, 1.0),
-    [reaper.ImGui_Col_TitleBgCollapsed()]     = rgba(title_r, title_g, title_b, 0.7),
-    [reaper.ImGui_Col_Button()]               = rgba(frame_r, frame_g, frame_b, 1.0),
-    [reaper.ImGui_Col_ButtonHovered()]        = rgba(hover_r, hover_g, hover_b, 1.0),
-    [reaper.ImGui_Col_ButtonActive()]         = rgba(active_r, active_g, active_b, 1.0),
+    [reaper.ImGui_Col_TitleBgActive()]        = rgba(title_a_r, title_a_g, title_a_b, 1.0),
+    [reaper.ImGui_Col_TitleBgCollapsed()]     = rgba(title_r, title_g, title_b, 0.75),
+    [reaper.ImGui_Col_MenuBarBg()]            = rgba(title_r, title_g, title_b, 1.0),
+    [reaper.ImGui_Col_Button()]               = rgba(btn_r, btn_g, btn_b, 1.0),
+    [reaper.ImGui_Col_ButtonHovered()]        = rgba(btn_h_r, btn_h_g, btn_h_b, 1.0),
+    [reaper.ImGui_Col_ButtonActive()]         = rgba(btn_a_r, btn_a_g, btn_a_b, 1.0),
     [reaper.ImGui_Col_FrameBg()]              = rgba(frame_r, frame_g, frame_b, 1.0),
-    [reaper.ImGui_Col_FrameBgHovered()]       = rgba(hover_r, hover_g, hover_b, 1.0),
-    [reaper.ImGui_Col_FrameBgActive()]        = rgba(active_r, active_g, active_b, 1.0),
-    [reaper.ImGui_Col_SliderGrab()]           = rgba(acc_r, acc_g, acc_b, 0.8),
+    [reaper.ImGui_Col_FrameBgHovered()]       = rgba(frame_h_r, frame_h_g, frame_h_b, 1.0),
+    [reaper.ImGui_Col_FrameBgActive()]        = rgba(frame_a_r, frame_a_g, frame_a_b, 1.0),
+    [reaper.ImGui_Col_SliderGrab()]           = rgba(acc_r, acc_g, acc_b, 0.85),
     [reaper.ImGui_Col_SliderGrabActive()]     = rgba(acc_r, acc_g, acc_b, 1.0),
-    [reaper.ImGui_Col_Border()]               = rgba(txt_r, txt_g, txt_b, 0.15),
-    [reaper.ImGui_Col_Separator()]            = rgba(txt_r, txt_g, txt_b, 0.15),
-    [reaper.ImGui_Col_SeparatorHovered()]     = rgba(txt_r, txt_g, txt_b, 0.3),
-    [reaper.ImGui_Col_SeparatorActive()]      = rgba(txt_r, txt_g, txt_b, 0.4),
-    [reaper.ImGui_Col_Header()]               = rgba(frame_r, frame_g, frame_b, 1.0),
-    [reaper.ImGui_Col_HeaderHovered()]        = rgba(hover_r, hover_g, hover_b, 1.0),
-    [reaper.ImGui_Col_HeaderActive()]         = rgba(active_r, active_g, active_b, 1.0),
-    [reaper.ImGui_Col_ResizeGrip()]           = rgba(acc_r, acc_g, acc_b, 0.5),
-    [reaper.ImGui_Col_ResizeGripHovered()]    = rgba(acc_r, acc_g, acc_b, 0.8),
+    [reaper.ImGui_Col_Border()]               = rgba(txt_r, txt_g, txt_b, border_alpha),
+    [reaper.ImGui_Col_Separator()]            = rgba(txt_r, txt_g, txt_b, border_alpha),
+    [reaper.ImGui_Col_SeparatorHovered()]     = rgba(txt_r, txt_g, txt_b, 0.38),
+    [reaper.ImGui_Col_SeparatorActive()]      = rgba(txt_r, txt_g, txt_b, 0.50),
+    [reaper.ImGui_Col_Header()]               = rgba(btn_r, btn_g, btn_b, 1.0),
+    [reaper.ImGui_Col_HeaderHovered()]        = rgba(btn_h_r, btn_h_g, btn_h_b, 1.0),
+    [reaper.ImGui_Col_HeaderActive()]         = rgba(btn_a_r, btn_a_g, btn_a_b, 1.0),
+    [reaper.ImGui_Col_ScrollbarBg()]          = rgba(scroll_bg_r, scroll_bg_g, scroll_bg_b, 1.0),
+    [reaper.ImGui_Col_ScrollbarGrab()]        = rgba(scroll_r, scroll_g, scroll_b, 0.75),
+    [reaper.ImGui_Col_ScrollbarGrabHovered()] = rgba(scroll_r, scroll_g, scroll_b, 0.90),
+    [reaper.ImGui_Col_ScrollbarGrabActive()]  = rgba(acc_r, acc_g, acc_b, 0.90),
+    [reaper.ImGui_Col_ResizeGrip()]           = rgba(acc_r, acc_g, acc_b, 0.45),
+    [reaper.ImGui_Col_ResizeGripHovered()]    = rgba(acc_r, acc_g, acc_b, 0.80),
     [reaper.ImGui_Col_ResizeGripActive()]     = rgba(acc_r, acc_g, acc_b, 1.0),
     [reaper.ImGui_Col_CheckMark()]            = rgba(acc_r, acc_g, acc_b, 1.0),
+    [reaper.ImGui_Col_ModalWindowDimBg()]     = rgba(0, 0, 0, is_dark and 0.55 or 0.30),
   }
 
+  if reaper.ImGui_Col_Tab then colors[reaper.ImGui_Col_Tab()] = rgba(btn_r, btn_g, btn_b, 1.0) end
+  if reaper.ImGui_Col_TabHovered then colors[reaper.ImGui_Col_TabHovered()] = rgba(btn_h_r, btn_h_g, btn_h_b, 1.0) end
+  if reaper.ImGui_Col_TabSelected then
+    colors[reaper.ImGui_Col_TabSelected()] = rgba(acc_r, acc_g, acc_b, is_dark and 0.85 or 0.25)
+  elseif reaper.ImGui_Col_TabActive then
+    colors[reaper.ImGui_Col_TabActive()] = rgba(acc_r, acc_g, acc_b, is_dark and 0.85 or 0.25)
+  end
+  if reaper.ImGui_Col_TableHeaderBg then colors[reaper.ImGui_Col_TableHeaderBg()] = rgba(title_r, title_g, title_b, 1.0) end
+  if reaper.ImGui_Col_TableBorderStrong then colors[reaper.ImGui_Col_TableBorderStrong()] = rgba(txt_r, txt_g, txt_b, border_alpha) end
+  if reaper.ImGui_Col_TableBorderLight then colors[reaper.ImGui_Col_TableBorderLight()] = rgba(txt_r, txt_g, txt_b, border_alpha * 0.6) end
+  if reaper.ImGui_Col_TableRowBg then colors[reaper.ImGui_Col_TableRowBg()] = rgba(0, 0, 0, 0.0) end
+  if reaper.ImGui_Col_TableRowBgAlt then colors[reaper.ImGui_Col_TableRowBgAlt()] = rgba(txt_r, txt_g, txt_b, 0.04) end
+  if reaper.ImGui_Col_NavHighlight then colors[reaper.ImGui_Col_NavHighlight()] = rgba(acc_r, acc_g, acc_b, 0.80) end
+
+  local hover_delta = is_dark and 20 or -20
+  local active_delta = is_dark and -20 or -38
   local special = {
-    accent = rgba(acc_r, acc_g, acc_b, 1.0),
-    accent_hover = rgba(math.min(255, acc_r + 20), math.min(255, acc_g + 20), math.min(255, acc_b + 20), 1.0),
-    accent_active = rgba(math.max(0, acc_r - 20), math.max(0, acc_g - 20), math.max(0, acc_b - 20), 1.0),
-    warn = rgba(239, 142, 39, 1.0),
-    error = rgba(255, 77, 79, 1.0),
-    ok = rgba(38, 226, 68, 1.0),
-    text_muted = rgba(txt_r, txt_g, txt_b, 0.6),
-    white = rgba(255, 255, 255, 1.0),
+    accent        = rgba(acc_r, acc_g, acc_b, 1.0),
+    accent_hover  = rgba(acc_r + hover_delta, acc_g + hover_delta, acc_b + hover_delta, 1.0),
+    accent_active = rgba(acc_r + active_delta, acc_g + active_delta, acc_b + active_delta, 1.0),
+    warn          = is_dark and rgba(239, 142, 39, 1.0) or rgba(196, 102, 10, 1.0),
+    error         = is_dark and rgba(255, 77, 79, 1.0)  or rgba(204, 41, 43, 1.0),
+    ok            = is_dark and rgba(38, 226, 68, 1.0)  or rgba(22, 148, 48, 1.0),
+    text_muted    = rgba(txt_r, txt_g, txt_b, 0.60),
+    white         = rgba(255, 255, 255, 1.0),
   }
 
-  return colors, special, bg_native
+  return colors, special, is_dark, raw_bg, raw_txt
 end
 
-function Theme.Init()
-  Theme.colors, Theme.special, Theme.last_bg_native = GenerateDynamicTheme()
+function Theme.Init(accent_override)
+  if accent_override ~= nil then Theme.accent_override = accent_override end
+  Theme.last_theme_file = reaper.GetLastColorThemeFile and (reaper.GetLastColorThemeFile() or "") or ""
+  Theme.colors, Theme.special, Theme.is_dark, Theme.last_bg_raw, Theme.last_txt_raw = GenerateDynamicTheme(Theme.accent_override)
 end
 
 function Theme.Tick()
-  local current_bg = reaper.GetThemeColor("col_main_bg2", 0)
-  if current_bg ~= Theme.last_bg_native then
+  local now = reaper.time_precise()
+  if (now - Theme.last_poll_time) < 0.25 then return end
+  Theme.last_poll_time = now
+
+  local theme_file = reaper.GetLastColorThemeFile and (reaper.GetLastColorThemeFile() or "") or ""
+  local raw_bg = reaper.GetThemeColor("col_main_bg2", 0)
+  local raw_txt = reaper.GetThemeColor("col_main_text2", 0)
+  if theme_file ~= Theme.last_theme_file or raw_bg ~= Theme.last_bg_raw or raw_txt ~= Theme.last_txt_raw then
     Theme.Init()
   end
 end
@@ -187,14 +290,15 @@ function Theme.Push(ctx, rounding)
   Theme._pushed_cols = count
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowRounding(), 8.0)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(), rounding)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), (use_reaper_theme and not Theme.is_dark) and 1.0 or 0.0)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), 16.0, 16.0)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding(), 8.0, 6.0)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing(), 8.0, 8.0)
   
-  Theme._pushed_vars = 5
+  Theme._pushed_vars = 6
   if reaper.ImGui_StyleVar_GrabRounding then
     reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_GrabRounding(), 6.0)
-    Theme._pushed_vars = 6
+    Theme._pushed_vars = 7
   end
 end
 
@@ -205,14 +309,14 @@ function Theme.Pop(ctx)
   Theme._pushed_vars = 0
 end
 
-Theme.Init()
+Theme.Init({255, 118, 2})
 
--- Helper functions for safe Color Packing (ARGB format required by ReaImGui ColorEdit)
+-- ARGB packing (alpha ignored with NoAlpha)
 local function pack_argb(r, g, b, a)
-  local a_int = math.floor(a * 255.0 + 0.5)
-  local r_int = math.floor(r * 255.0 + 0.5)
-  local g_int = math.floor(g * 255.0 + 0.5)
-  local b_int = math.floor(b * 255.0 + 0.5)
+  local a_int = clampByte(a * 255.0 + 0.5)
+  local r_int = clampByte(r * 255.0 + 0.5)
+  local g_int = clampByte(g * 255.0 + 0.5)
+  local b_int = clampByte(b * 255.0 + 0.5)
   return (a_int << 24) | (r_int << 16) | (g_int << 8) | b_int
 end
 
@@ -247,7 +351,6 @@ end
 local noteText = ''
 local currentTrack = nil
 local statusMsg = '✅ System ready'
-local lastTrackGUID = nil
 local showHelpModal = false
 local jsfxBgColor = {0.93, 0.95, 0.65}
 local isDirty = false
@@ -259,6 +362,11 @@ local lastProjectPath = nil
 local lastProjectPtr = nil
 local wasTextFocused = false
 local lastUserFontScale = 1.30
+local lastEditTime = 0
+local AUTOSAVE_DEBOUNCE_SEC = 0.7
+local cachedTrackName = ""
+local cachedTrackGUID = ""
+local lastTrackNameCheck = 0
 
 do
   if reaper.HasExtState("FloopScratchpad", "last_font_scale") then
@@ -275,9 +383,6 @@ local function setLastUserFontScale(v)
   lastUserFontScale = n
   reaper.SetExtState("FloopScratchpad", "last_font_scale", tostring(n), true)
   return true
-end
-
-local function log(msg)
 end
 
 local function Toggle(label, value)
@@ -340,8 +445,9 @@ local function SliderFloatCompat(label, value, min, max)
 end
 
 -- Data management
-local function saveNoteState(trackGUID, fontScale, bgColorTable, content)
+local function saveNoteState(trackGUID, fontScale, bgColorTable, content, proj, track)
   if not trackGUID then return false end
+  proj = proj or 0
   
   local r = string.format("%.3f", bgColorTable and bgColorTable[1] or 0.93)
   local g = string.format("%.3f", bgColorTable and bgColorTable[2] or 0.95)
@@ -351,29 +457,39 @@ local function saveNoteState(trackGUID, fontScale, bgColorTable, content)
   -- V3 Format: V3|fontScale|r|g|b|content_length|content
   local dataString = string.format("V3|%s|%s|%s|%s|%d|%s", tostring(fontScale), r, g, b, #safeContent, safeContent)
   
-  reaper.SetProjExtState(0, "FloopScratchpad", trackGUID, dataString)
+  -- Mirror on track P_EXT for Undo/duplication
+  if track then
+    reaper.GetSetMediaTrackInfo_String(track, "P_EXT:FLOOP_NOTE_DATA", dataString, true)
+  end
+  reaper.SetProjExtState(proj, "FloopScratchpad", trackGUID, dataString)
   return true
 end
 
-local function loadNoteState(trackGUID)
-  if not trackGUID then return "", 1.30, {0.93, 0.95, 0.65} end
-  local retval, dataString = reaper.GetProjExtState(0, "FloopScratchpad", trackGUID)
+local function loadNoteState(trackGUID, proj, track)
+  if not trackGUID and not track then return "", 1.30, {0.93, 0.95, 0.65}, false end
+  proj = proj or 0
+  local retval, dataString = false, ""
+  if track then
+    retval, dataString = reaper.GetSetMediaTrackInfo_String(track, "P_EXT:FLOOP_NOTE_DATA", "", false)
+  end
+  if (not retval or dataString == "") and trackGUID then
+    retval, dataString = reaper.GetProjExtState(proj, "FloopScratchpad", trackGUID)
+  end
   
   if retval and dataString ~= "" then
       if dataString:sub(1, 3) == "V3|" then
-          local fs_str, r_str, g_str, b_str, len_str, content_start = dataString:match("^V3|([^|]+)|([^|]+)|([^|]+)|([^|]+)|(%d+)|(.*)$")
+          local fs_str, r_str, g_str, b_str, _, content_start = dataString:match("^V3|([^|]+)|([^|]+)|([^|]+)|([^|]+)|(%d+)|(.*)$")
           if fs_str then
               local fs = tonumber(fs_str) or 1.30
               local r = tonumber(r_str) or 0.93
               local g = tonumber(g_str) or 0.95
               local b = tonumber(b_str) or 0.65
-              local expected_len = tonumber(len_str) or 0
-              local content = content_start:sub(1, expected_len)
-              return content, fs, {r, g, b}
+              -- Full payload avoids CRLF/LF length mismatch
+              return content_start or "", fs, {r, g, b}, true
           end
       end
       
-      -- Legacy V2 parsing
+      -- Legacy V2 
       local parts = {}
       for part in string.gmatch(dataString .. "\x1F", "(.-)\x1F") do
           table.insert(parts, part)
@@ -385,39 +501,55 @@ local function loadNoteState(trackGUID)
           local g = tonumber(parts[3]) or 0.95
           local b = tonumber(parts[4]) or 0.65
           local content = parts[5]
-          for i=6, #parts-1 do content = content .. "\x1F" .. parts[i] end
-          return content, fs, {r, g, b}
+          for i=6, #parts do content = content .. "\x1F" .. parts[i] end
+          return content, fs, {r, g, b}, true
       elseif #parts >= 2 then
           local fs = tonumber(parts[1]) or 1.30
           local content = parts[2]
-          for i=3, #parts-1 do content = content .. "\x1F" .. parts[i] end
-          return content, fs, {0.93, 0.95, 0.65}
+          for i=3, #parts do content = content .. "\x1F" .. parts[i] end
+          return content, fs, {0.93, 0.95, 0.65}, true
       end
   end
-  return "", 1.30, {0.93, 0.95, 0.65}
+  return "", 1.30, {0.93, 0.95, 0.65}, false
 end
 
 -- Manage tracks
-local function isValidTrack(track)
-  if not track then return false end
-  if reaper.ValidatePtr2 then
-    return reaper.ValidatePtr2(0, track, "MediaTrack*")
+local function isValidProject(proj)
+  if proj == nil or proj == 0 then return true end
+  if reaper.ValidatePtr then
+    return reaper.ValidatePtr(proj, "ReaProject*")
   end
   return true
 end
 
-local function getTrackGUID(track)
-  if not isValidTrack(track) then return nil end
+local function isValidTrack(track, proj)
+  if not track then return false end
+  if not isValidProject(proj) then return false end
+  if reaper.ValidatePtr2 then
+    return reaper.ValidatePtr2(proj or 0, track, "MediaTrack*")
+  end
+  return true
+end
+
+local function getTrackGUID(track, proj)
+  if not isValidTrack(track, proj) then return nil end
   return reaper.GetTrackGUID(track)
 end
 
-local function getTrackName(track)
-  if not isValidTrack(track) then return "Unknown Track" end
+local function getTrackName(track, proj)
+  if not isValidTrack(track, proj) then return "Unknown Track" end
   local _, name = reaper.GetTrackName(track)
   return name
 end
 
 local function getSelectedTrack()
+  -- Include Master Track (wantmaster = true)
+  if reaper.CountSelectedTracks2 and reaper.GetSelectedTrack2 then
+    if reaper.CountSelectedTracks2(0, true) > 0 then
+      return reaper.GetSelectedTrack2(0, 0, true)
+    end
+    return nil
+  end
   local trackCount = reaper.CountSelectedTracks(0)
   if trackCount > 0 then
     return reaper.GetSelectedTrack(0, 0)
@@ -427,83 +559,96 @@ local function getSelectedTrack()
 end
 
 -- Note handlers
-local function getNoteForTrack(trackGUID)
-  if not trackGUID then return "" end
-  local content, _, _ = loadNoteState(trackGUID)
-  return content
-end
-
-local function getFontScaleForTrack(trackGUID)
-  if not trackGUID then return 1.30 end
-  local retval, dataString = reaper.GetProjExtState(0, "FloopScratchpad", trackGUID)
-  if not retval or dataString == "" then
-    return lastUserFontScale or 1.30
-  end
-  local _, fs, _ = loadNoteState(trackGUID)
-  return fs
-end
-
-local function getBgColorForTrack(trackGUID)
+local function getDefaultBgColor()
   local def_r, def_g, def_b = 0.93, 0.95, 0.65
   if reaper.HasExtState("FloopScratchpad", "default_bg_r") then
     def_r = tonumber(reaper.GetExtState("FloopScratchpad", "default_bg_r")) or def_r
     def_g = tonumber(reaper.GetExtState("FloopScratchpad", "default_bg_g")) or def_g
     def_b = tonumber(reaper.GetExtState("FloopScratchpad", "default_bg_b")) or def_b
   end
-  
-  if not trackGUID then return {def_r, def_g, def_b} end
-  
-  local retval, dataString = reaper.GetProjExtState(0, "FloopScratchpad", trackGUID)
-  if not retval or dataString == "" then
-    return {def_r, def_g, def_b}
-  end
-
-  local _, _, color = loadNoteState(trackGUID)
-  return color
+  return {def_r, def_g, def_b}
 end
 
-local function saveNoteForTrack(trackGUID, noteContent)
+local function loadTrackNoteBundle(trackGUID, proj, track)
+  if not trackGUID and not track then
+    return "", lastUserFontScale or 1.30, getDefaultBgColor()
+  end
+  local content, fs, color, found = loadNoteState(trackGUID, proj, track)
+  if not found then
+    return "", lastUserFontScale or 1.30, getDefaultBgColor()
+  end
+  return content, fs, color
+end
+
+local function getNoteForTrack(trackGUID, proj, track)
+  if not trackGUID and not track then return "" end
+  local content = loadNoteState(trackGUID, proj, track)
+  return content
+end
+
+local function saveNoteForTrack(trackGUID, noteContent, proj, track)
   if not trackGUID then return false, "Missing track GUID" end
-  return saveNoteState(trackGUID, jsfxFontScale or 1.30, jsfxBgColor, noteContent)
+  return saveNoteState(trackGUID, jsfxFontScale or 1.30, jsfxBgColor, noteContent, proj, track)
 end
 
 -- Track ID & gmem synchronization
 local project_session_ids = {}
 
-local function getProjectID()
-  local proj, _ = reaper.EnumProjects(-1)
-  local proj_key = tostring(proj)
+local function getProjectID(proj)
+  local target_proj = proj
+  if not target_proj or target_proj == 0 then
+    target_proj, _ = reaper.EnumProjects(-1)
+  end
+  local proj_key = tostring(target_proj)
   if not project_session_ids[proj_key] then
     project_session_ids[proj_key] = math.floor(reaper.time_precise() * 1000) % 1000000 + 1
   end
   return project_session_ids[proj_key]
 end
 
-local function getTrackID(track)
+local function getTrackID(track, proj)
+  proj = proj or 0
   local track_guid = reaper.GetTrackGUID(track)
   local retval, id_str = reaper.GetSetMediaTrackInfo_String(track, "P_EXT:FLOOP_NOTE_ID", "", false)
   local retval_guid, saved_guid = reaper.GetSetMediaTrackInfo_String(track, "P_EXT:FLOOP_ORIG_GUID", "", false)
   
-  if retval and id_str ~= "" and retval_guid and saved_guid == track_guid then
-    return tonumber(id_str)
+  local existing_id = tonumber(id_str)
+  if retval and existing_id and existing_id > 0 and retval_guid and saved_guid == track_guid then
+    return existing_id
   else
-    local _, max_id_str = reaper.GetProjExtState(0, "FloopScratchpad", "MaxTrackID")
+    local _, max_id_str = reaper.GetProjExtState(proj, "FloopScratchpad", "MaxTrackID")
     local new_id = (tonumber(max_id_str) or 0) + 1
-    reaper.SetProjExtState(0, "FloopScratchpad", "MaxTrackID", tostring(new_id))
+    reaper.SetProjExtState(proj, "FloopScratchpad", "MaxTrackID", tostring(new_id))
     reaper.GetSetMediaTrackInfo_String(track, "P_EXT:FLOOP_NOTE_ID", tostring(new_id), true)
     reaper.GetSetMediaTrackInfo_String(track, "P_EXT:FLOOP_ORIG_GUID", track_guid, true)
     return new_id
   end
 end
 
-local function writeNoteToGmem(track_id, noteContent, fontScale, forceLarge, bgColorTable)
+local function truncateUTF8(str, maxBytes)
+  if #str <= maxBytes then return str end
+  local cut = maxBytes - 3
+  if cut < 0 then return str:sub(1, maxBytes) end
+  -- Avoid splitting UTF-8 continuation bytes (0x80..0xBF)
+  while cut > 0 do
+    local nextByte = string.byte(str, cut + 1)
+    if nextByte and nextByte >= 128 and nextByte <= 191 then
+      cut = cut - 1
+    else
+      break
+    end
+  end
+  return str:sub(1, cut) .. "..."
+end
+
+local function writeNoteToGmem(track_id, noteContent, fontScale, forceLarge, bgColorTable, proj)
+  if not track_id or track_id <= 0 or track_id >= 8000 then return end
   reaper.gmem_attach("FloopScratchpad")
-  local proj_id = getProjectID()
+  local proj_id = getProjectID(proj)
   reaper.gmem_write(0, proj_id)
   
   local offset = track_id * 1024
-  local safeNote = noteContent or ""
-  if #safeNote > 1000 then safeNote = safeNote:sub(1, 997) .. "..." end
+  local safeNote = truncateUTF8(noteContent or "", 1000)
   local len = #safeNote
   reaper.gmem_write(offset, len)
   for i = 1, len do
@@ -523,7 +668,9 @@ local function writeNoteToGmem(track_id, noteContent, fontScale, forceLarge, bgC
   end
   
   local ver = reaper.gmem_read(offset + 1023)
-  reaper.gmem_write(offset + 1023, (ver + 1) % 1000000)
+  local next_ver = (ver + 1) % 1000000
+  if next_ver == 0 then next_ver = 1 end
+  reaper.gmem_write(offset + 1023, next_ver)
 end
 
 -- Static JSFX creation
@@ -539,9 +686,9 @@ local function createStaticJSFXFile()
   reaper.RecursiveCreateDirectory(effectsDir, 0)
   
   local jsfxContent = [[desc:Floop Note Reader
-// @version 2.1.2
+// @version 2.2.0
 // @author Floop-s
-// @about Static JSFX reader for Floop Scratchpad. Uses gmem to receive notes and @serialize for auto-persistence.
+// @about Companion note reader for Floop Scratchpad.
 
 slider1:0<0,1000000,1>-Track ID (Hidden)
 slider2:0<0,1000000,1>-Project ID (Hidden)
@@ -562,7 +709,7 @@ file_var(0, bg_b);
 file_string(0, #note_text);
 file_var(0, slider2);
 
-// Detect fresh uninitialized plugin (font_scale is 0 in fresh memory)
+// Uninitialized defaults
 (font_scale == 0) ? (
   font_scale = 1.30;
   bg_r = 0.93;
@@ -571,23 +718,21 @@ file_var(0, slider2);
 );
 
 @gfx 400 140
-// DPI support for Retina macOS / HiDPI Windows
 scale = max(gfx_ext_retina, 1);
 
 track_id = slider1;
 proj_id = slider2;
 offset = track_id * 1024;
 
-// Read only if the global gmem[0] matches this plugin's Project ID
-gmem_active = (gmem[0] == proj_id);
+// Gate gmem reads to active project
+gmem_active = (track_id > 0) && (proj_id > 0) && (gmem[0] == proj_id);
 
 gmem_active ? (
   version = gmem[offset + 1023];
 ) : (
-  version = last_version; // don't update if inactive project
+  version = last_version;
 );
 
-// Update only if Lua bumps version for this track.
 gmem_active && (track_id != last_track_id || version != last_version) ? (
   last_track_id = track_id;
   last_version = version;
@@ -596,7 +741,6 @@ gmem_active && (track_id != last_track_id || version != last_version) ? (
     len = gmem[offset];
     #note_text = "";
     i = 0;
-    // Fast native string building via strcpy avoidance
     while (i < len && i < 1000) (
       str_setchar(#note_text, i, gmem[offset + 1 + i]);
       i += 1;
@@ -619,7 +763,6 @@ gfx_rect(0,0,gfx_w,gfx_h);
 
 pad = 6 * scale;
 area_w = max(10, gfx_w - pad*2);
-area_h = max(10, gfx_h - pad*2);
 
 compact = (gfx_w < 260 * scale) || (gfx_h < 90 * scale);
 base_sz = (compact ? 14 : 18) * font_scale * scale;
@@ -636,10 +779,11 @@ force_big ? (
 gfx_setfont(1, "sans-serif", sz);
 
 strlen(#note_text) > 0 ? (
-    // Lazy String Wrapping Optimization
-    (force_init || gfx_w != last_gfx_w || font_scale != last_font_scale) ? (
+    // Re-wrap on size/font change
+    (force_init || gfx_w != last_gfx_w || gfx_h != last_gfx_h || sz != last_sz) ? (
       last_gfx_w = gfx_w;
-      last_font_scale = font_scale;
+      last_gfx_h = gfx_h;
+      last_sz = sz;
       force_init = 0;
       
       #wrapped_text = "";
@@ -657,13 +801,41 @@ strlen(#note_text) > 0 ? (
           (c == 32 || c == 10 || j == text_len) ? (
             gfx_measurestr(#word, w, h);
             
-            (curr_x + w > gfx_w - pad) && (curr_x > pad) ? (
-               strcat(#wrapped_text, "\n");
-               curr_x = pad;
+            (w > area_w) ? (
+              (curr_x > pad) ? (
+                strcat(#wrapped_text, "\n");
+                curr_x = pad;
+              );
+              k = 0;
+              w_total = strlen(#word);
+              while (k < w_total) (
+                ch_b = str_getchar(#word, k);
+                #ch = "";
+                str_setchar(#ch, 0, ch_b);
+                ch_len = 1;
+                k += 1;
+                while (k < w_total && (next_b = str_getchar(#word, k)) >= 128 && next_b <= 191) (
+                  str_setchar(#ch, ch_len, next_b);
+                  ch_len += 1;
+                  k += 1;
+                );
+                str_setlen(#ch, ch_len);
+                gfx_measurestr(#ch, ch_w, h);
+                (curr_x + ch_w > gfx_w - pad) && (curr_x > pad) ? (
+                  strcat(#wrapped_text, "\n");
+                  curr_x = pad;
+                );
+                strcat(#wrapped_text, #ch);
+                curr_x += ch_w;
+              );
+            ) : (
+              (curr_x + w > gfx_w - pad) && (curr_x > pad) ? (
+                 strcat(#wrapped_text, "\n");
+                 curr_x = pad;
+              );
+              strcat(#wrapped_text, #word);
+              curr_x += w;
             );
-            
-            strcat(#wrapped_text, #word);
-            curr_x += w;
             
             (c == 32 && j < text_len) ? (
                strcat(#wrapped_text, " ");
@@ -688,12 +860,11 @@ strlen(#note_text) > 0 ? (
       );
     );
 
-  // Dynamic text color based on background luminance
   luma = (0.299 * bg_r) + (0.587 * bg_g) + (0.114 * bg_b);
   luma < 0.4 ? (
-    gfx_r = 0.95; gfx_g = 0.95; gfx_b = 0.95; // Light text
+    gfx_r = 0.95; gfx_g = 0.95; gfx_b = 0.95;
   ) : (
-    gfx_r = 0.15; gfx_g = 0.15; gfx_b = 0.15; // Dark text
+    gfx_r = 0.15; gfx_g = 0.15; gfx_b = 0.15;
   );
   
   gfx_x = pad; gfx_y = pad;
@@ -720,8 +891,7 @@ strlen(#note_text) > 0 ? (
     return true, jsfxPath
   end
   
-  -- Write/overwrite JSFX file to disk
-  local file, ferr = io.open(jsfxPath, 'w')
+  local file = io.open(jsfxPath, 'w')
   if file then
     file:write(jsfxContent)
     file:close()
@@ -733,24 +903,50 @@ strlen(#note_text) > 0 ? (
 end
 
 -- JSFX insertion & refreshing
-local function addJSFXToTrack(track, fontScale, forceLarge, bgColorTable)
-  if not isValidTrack(track) then
+local function isFloopNoteReaderFX(track, fxIdx)
+  if reaper.TrackFX_GetNamedConfigParm then
+    local okOrig, origName = reaper.TrackFX_GetNamedConfigParm(track, fxIdx, "original_name")
+    if okOrig and origName and (origName:find('FloopNoteReader') or origName:find('Floop Note Reader')) then
+      return true
+    end
+    local okIdent, fxIdent = reaper.TrackFX_GetNamedConfigParm(track, fxIdx, "fx_ident")
+    if okIdent and fxIdent and fxIdent:lower():find('floopnotereader') then
+      return true
+    end
+  end
+  local _, fxName = reaper.TrackFX_GetFXName(track, fxIdx, '')
+  return fxName ~= nil and (fxName:find('FloopNoteReader') ~= nil or fxName:find('Floop Note Reader') ~= nil)
+end
+
+local function syncFXParamsIfChanged(track, fxIdx, track_id, proj_id)
+  -- Skip identical writes to avoid dirtying project
+  local cur0 = reaper.TrackFX_GetParam(track, fxIdx, 0)
+  local cur1 = reaper.TrackFX_GetParam(track, fxIdx, 1)
+  if math.abs(cur0 - track_id) > 0.5 then
+    reaper.TrackFX_SetParam(track, fxIdx, 0, track_id)
+  end
+  if math.abs(cur1 - proj_id) > 0.5 then
+    reaper.TrackFX_SetParam(track, fxIdx, 1, proj_id)
+  end
+end
+
+local function addJSFXToTrack(track, fontScale, forceLarge, bgColorTable, proj)
+  proj = proj or 0
+  if not isValidTrack(track, proj) then
     return false, "No valid track selected"
   end
   
-  local trackGUID = getTrackGUID(track)
-  local noteContent = getNoteForTrack(trackGUID)
-  local track_id = getTrackID(track)
-  local proj_id = getProjectID()
+  local trackGUID = getTrackGUID(track, proj)
+  local noteContent = getNoteForTrack(trackGUID, proj, track)
+  local track_id = getTrackID(track, proj)
+  local proj_id = getProjectID(proj)
   
-  writeNoteToGmem(track_id, noteContent, fontScale, forceLarge, bgColorTable)
+  writeNoteToGmem(track_id, noteContent, fontScale, forceLarge, bgColorTable, proj)
   
   local fxCount = reaper.TrackFX_GetCount(track)
   for i = 0, fxCount - 1 do
-    local _, fxName = reaper.TrackFX_GetFXName(track, i, '')
-    if fxName and (fxName:find('FloopNoteReader') or fxName:find('Floop Note Reader')) then
-      reaper.TrackFX_SetParam(track, i, 0, track_id)
-      reaper.TrackFX_SetParam(track, i, 1, proj_id)
+    if isFloopNoteReaderFX(track, i) then
+      syncFXParamsIfChanged(track, i, track_id, proj_id)
       return true, "JSFX already present on this track"
     end
   end
@@ -760,6 +956,7 @@ local function addJSFXToTrack(track, fontScale, forceLarge, bgColorTable)
     return false, jsfxPath
   end
   
+  reaper.Undo_BeginBlock()
   local fxIndex = reaper.TrackFX_AddByName(track, JSFX_FILE_NAME, false, -1)
   
   if fxIndex >= 0 then
@@ -768,70 +965,68 @@ local function addJSFXToTrack(track, fontScale, forceLarge, bgColorTable)
     reaper.TrackFX_SetParam(track, fxIndex, 1, proj_id)
     reaper.TrackList_AdjustWindows(false)
     reaper.UpdateArrange()
+    reaper.Undo_EndBlock("Floop Scratchpad: Add Note Reader JSFX", -1)
     return true, "JSFX embedded in TCP"
   else
+    reaper.Undo_EndBlock("Floop Scratchpad: Add Note Reader JSFX", -1)
     return false, "Error adding JSFX"
   end
 end
 
-local function refreshJSFXForTrack(track)
-  if not track then return end
-  local trackGUID = getTrackGUID(track)
-  local noteContent = getNoteForTrack(trackGUID)
-  local track_id = getTrackID(track)
-  local proj_id = getProjectID()
-  local scale = getFontScaleForTrack(trackGUID)
-  local bgColor = getBgColorForTrack(trackGUID)
+local function refreshJSFXForTrack(track, proj)
+  proj = proj or 0
+  if not isValidTrack(track, proj) then return end
+  local trackGUID = getTrackGUID(track, proj)
+  local noteContent, scale, bgColor = loadTrackNoteBundle(trackGUID, proj, track)
+  local track_id = getTrackID(track, proj)
+  local proj_id = getProjectID(proj)
   
   local hasNotes = noteContent and noteContent:match('%S')
   local hasJSFX = false
   local fxCount = reaper.TrackFX_GetCount(track)
   
   if hasNotes then
-    writeNoteToGmem(track_id, noteContent, scale, false, bgColor)
+    writeNoteToGmem(track_id, noteContent, scale, false, bgColor, proj)
   end
   
   for i = fxCount - 1, 0, -1 do
-    local _, fxName = reaper.TrackFX_GetFXName(track, i, '')
-    if fxName and (fxName:find('FloopNoteReader') or fxName:find('Floop Note Reader')) then
+    if isFloopNoteReaderFX(track, i) then
       hasJSFX = true
       if not hasNotes then
         reaper.TrackFX_Delete(track, i)
       else
-        reaper.TrackFX_SetParam(track, i, 0, track_id)
-        reaper.TrackFX_SetParam(track, i, 1, proj_id)
+        syncFXParamsIfChanged(track, i, track_id, proj_id)
       end
     end
   end
   
   if hasNotes and not hasJSFX then
-    addJSFXToTrack(track, scale, false, bgColor)
+    addJSFXToTrack(track, scale, false, bgColor, proj)
   end
 end
 
 local function refreshAllJSFXReaders()
   createStaticJSFXFile()
   
-  local proj_id = getProjectID()
+  local proj_id = getProjectID(0)
   
+  -- t = -1 targets Master Track
   local total = reaper.CountTracks(0)
-  for t = 0, total - 1 do
-    local tr = reaper.GetTrack(0, t)
-    local trackGUID = getTrackGUID(tr)
-    local noteContent = getNoteForTrack(trackGUID)
-    
-    if noteContent and noteContent:match('%S') then
-      local track_id = getTrackID(tr)
-      local scale = getFontScaleForTrack(trackGUID)
-      local bgColor = getBgColorForTrack(trackGUID)
-      writeNoteToGmem(track_id, noteContent, scale, false, bgColor)
+  for t = -1, total - 1 do
+    local tr = (t == -1) and reaper.GetMasterTrack(0) or reaper.GetTrack(0, t)
+    if tr and isValidTrack(tr, 0) then
+      local trackGUID = getTrackGUID(tr, 0)
+      local noteContent, scale, bgColor = loadTrackNoteBundle(trackGUID, 0, tr)
       
-      local fxCount = reaper.TrackFX_GetCount(tr)
-      for i = 0, fxCount - 1 do
-        local _, fxName = reaper.TrackFX_GetFXName(tr, i, '')
-        if fxName and (fxName:find('FloopNoteReader') or fxName:find('Floop Note Reader')) then
-          reaper.TrackFX_SetParam(tr, i, 0, track_id)
-          reaper.TrackFX_SetParam(tr, i, 1, proj_id)
+      if noteContent and noteContent:match('%S') then
+        local track_id = getTrackID(tr, 0)
+        writeNoteToGmem(track_id, noteContent, scale, false, bgColor, 0)
+        
+        local fxCount = reaper.TrackFX_GetCount(tr)
+        for i = 0, fxCount - 1 do
+          if isFloopNoteReaderFX(tr, i) then
+            syncFXParamsIfChanged(tr, i, track_id, proj_id)
+          end
         end
       end
     end
@@ -878,7 +1073,6 @@ local function migrateLegacyTxtFile()
   f:close()
   
   if content and content:match("%S") then
-    -- Migrate
     local padded = content:gsub("\r\n", "\n")
     if not padded:match("\n=====\n$") then padded = padded .. "\n=====\n" end
     
@@ -895,13 +1089,11 @@ local function migrateLegacyTxtFile()
             noteContent = block:sub(cPos + #("Content:"))
             noteContent = noteContent:gsub("^%s*", "")
           end
-          -- Legacy V1 uses default color table
           saveNoteState(guid, fs, {0.93, 0.95, 0.65}, noteContent)
           count = count + 1
         end
       end
     end
-    -- Rename file to backup
     os.rename(legacyPath, legacyPath .. ".bak")
     return true, "✅ Successfully migrated " .. count .. " notes to V2! (Backup created)"
   end
@@ -910,38 +1102,46 @@ local function migrateLegacyTxtFile()
 end
 
 -- UI Functions
-local function performSave(track, text)
-  if not track or not isValidTrack(track) then return false, "No valid track selected" end
-  local trackGUID = getTrackGUID(track)
-  local success, info = saveNoteForTrack(trackGUID, text)
+local function performSave(track, text, proj)
+  proj = proj or 0
+  if not track or not isValidTrack(track, proj) then return false, "No valid track selected" end
+  local trackGUID = getTrackGUID(track, proj)
+  local success, info = saveNoteForTrack(trackGUID, text, proj, track)
   if success then
-    -- Update JSFX
-    local track_id = getTrackID(track)
+    local track_id = getTrackID(track, proj)
+    local proj_id = getProjectID(proj)
     local hasNotes = text and text:match('%S')
     local fxCount = reaper.TrackFX_GetCount(track)
     local hasJSFX = false
     
     if hasNotes then
-      writeNoteToGmem(track_id, text, jsfxFontScale, jsfxForceLarge, jsfxBgColor)
+      writeNoteToGmem(track_id, text, jsfxFontScale, jsfxForceLarge, jsfxBgColor, proj)
     end
     
+    local deletedFX = false
     for i = fxCount - 1, 0, -1 do
-      local _, fxName = reaper.TrackFX_GetFXName(track, i, '')
-      if fxName:find('FloopNoteReader') or fxName:find('Floop Note Reader') then
+      if isFloopNoteReaderFX(track, i) then
         hasJSFX = true
         if not hasNotes then
+          if not deletedFX then
+            reaper.Undo_BeginBlock()
+            deletedFX = true
+          end
           reaper.TrackFX_Delete(track, i)
         else
-          reaper.TrackFX_SetParam(track, i, 0, track_id)
-          reaper.TrackFX_SetParam(track, i, 1, getProjectID())
+          syncFXParamsIfChanged(track, i, track_id, proj_id)
         end
       end
     end
+    if deletedFX then
+      reaper.Undo_EndBlock("Floop Scratchpad: Remove Empty Note Reader", -1)
+    end
     
     if hasNotes and not hasJSFX then
-       addJSFXToTrack(track, jsfxFontScale, jsfxForceLarge, jsfxBgColor)
+       addJSFXToTrack(track, jsfxFontScale, jsfxForceLarge, jsfxBgColor, proj)
     end
     isDirty = false
+    lastEditTime = 0
     return true, "Note saved"
   end
   return false, info or "unknown error"
@@ -956,12 +1156,14 @@ local function initializeUI()
   
   currentTrack = getSelectedTrack()
   if currentTrack and isValidTrack(currentTrack) then
-    local trackGUID = getTrackGUID(currentTrack)
-    noteText = getNoteForTrack(trackGUID)
-    jsfxFontScale = getFontScaleForTrack(trackGUID)
-    jsfxBgColor = getBgColorForTrack(trackGUID)
+    cachedTrackGUID = getTrackGUID(currentTrack) or ""
+    cachedTrackName = getTrackName(currentTrack)
+    lastTrackNameCheck = reaper.time_precise()
+    noteText, jsfxFontScale, jsfxBgColor = loadTrackNoteBundle(cachedTrackGUID, 0, currentTrack)
     jsfxBgColorU32 = pack_argb(jsfxBgColor[1], jsfxBgColor[2], jsfxBgColor[3], 1.0)
   else
+    cachedTrackGUID = ""
+    cachedTrackName = ""
     noteText = ""
     jsfxFontScale = 1.30
     jsfxBgColor = {0.93, 0.95, 0.65}
@@ -984,17 +1186,22 @@ local function renderUI()
     
     currentTrack = newSelectedTrack
     if currentTrack and isValidTrack(currentTrack) then
-      local trackGUID = getTrackGUID(currentTrack)
-      noteText = getNoteForTrack(trackGUID)
-      jsfxFontScale = getFontScaleForTrack(trackGUID)
-      jsfxBgColor = getBgColorForTrack(trackGUID)
+      cachedTrackGUID = getTrackGUID(currentTrack) or ""
+      cachedTrackName = getTrackName(currentTrack)
+      lastTrackNameCheck = reaper.time_precise()
+      noteText, jsfxFontScale, jsfxBgColor = loadTrackNoteBundle(cachedTrackGUID, 0, currentTrack)
       jsfxBgColorU32 = pack_argb(jsfxBgColor[1], jsfxBgColor[2], jsfxBgColor[3], 1.0)
       isDirty = false
+      lastEditTime = 0
     else
+      cachedTrackGUID = ""
+      cachedTrackName = ""
       noteText = ""
       jsfxFontScale = 1.30
       jsfxBgColor = {0.93, 0.95, 0.65}
       jsfxBgColorU32 = pack_argb(0.93, 0.95, 0.65, 1.0)
+      isDirty = false
+      lastEditTime = 0
     end
   end
   
@@ -1013,10 +1220,13 @@ local function renderUI()
   reaper.ImGui_Separator(ctx)
   
   if currentTrack and isValidTrack(currentTrack) then
-    local trackName = getTrackName(currentTrack)
-    local trackGUID = getTrackGUID(currentTrack)
-    reaper.ImGui_Text(ctx, '🎯 Track: ' .. trackName)
-    reaper.ImGui_Text(ctx, '🔑 GUID: ' .. trackGUID)
+    local now = reaper.time_precise()
+    if (now - lastTrackNameCheck) >= 0.5 then
+      cachedTrackName = getTrackName(currentTrack)
+      lastTrackNameCheck = now
+    end
+    reaper.ImGui_Text(ctx, '🎯 Track: ' .. cachedTrackName)
+    reaper.ImGui_Text(ctx, '🔑 GUID: ' .. cachedTrackGUID)
   else
     reaper.ImGui_Text(ctx, '⚠️  No track selected')
   end
@@ -1033,6 +1243,20 @@ local function renderUI()
   if changed then
     noteText = newText
     isDirty = true
+    lastEditTime = reaper.time_precise()
+  end
+  
+  -- Debounced autosave
+  if isDirty and lastEditTime > 0 and (reaper.time_precise() - lastEditTime) >= AUTOSAVE_DEBOUNCE_SEC then
+    if currentTrack and isValidTrack(currentTrack) then
+      local success, info = performSave(currentTrack, noteText)
+      if success then
+        statusMsg = '✅ Note autosaved'
+      else
+        statusMsg = '❌ Autosave failed: ' .. (info or 'unknown')
+      end
+    end
+    lastEditTime = 0
   end
   
   reaper.ImGui_Spacing(ctx)
@@ -1060,7 +1284,7 @@ local function renderUI()
         setLastUserFontScale(jsfxFontScale)
         statusMsg = '✅ Font scale updated'
       else
-        statusMsg = '❌ Autosave failed: ' .. info
+        statusMsg = '❌ Autosave failed: ' .. (info or 'unknown')
       end
     end
   end
@@ -1089,7 +1313,7 @@ local function renderUI()
         setLastUserFontScale(jsfxFontScale)
         statusMsg = '✅ Font size updated'
       else
-        statusMsg = '❌ Autosave failed: ' .. info
+        statusMsg = '❌ Autosave failed: ' .. (info or 'unknown')
       end
     end
   end
@@ -1223,7 +1447,7 @@ local function renderUI()
       if success then
         statusMsg = '✅ Note saved (Shortcut) for track: ' .. getTrackName(currentTrack)
       else
-        statusMsg = '❌ Error: ' .. info
+        statusMsg = '❌ Error: ' .. (info or 'unknown')
       end
     end
   end
@@ -1249,7 +1473,7 @@ local function renderUI()
       if success then
         statusMsg = '✅ Note saved for track: ' .. getTrackName(currentTrack)
       else
-        statusMsg = '❌ Error: ' .. info
+        statusMsg = '❌ Error: ' .. (info or 'unknown')
       end
     else
       statusMsg = '❌ Error: Select a track before saving'
@@ -1278,18 +1502,18 @@ local function renderUI()
   
   reaper.ImGui_SameLine(ctx)
   if reaper.ImGui_Button(ctx, 'Migrate V1') then
+    reaper.Undo_BeginBlock()
     local ok, msg = migrateLegacyTxtFile()
     statusMsg = msg
     if ok then
       refreshAllJSFXReaders()
       if currentTrack and isValidTrack(currentTrack) then
-        local trackGUID = getTrackGUID(currentTrack)
-        noteText = getNoteForTrack(trackGUID)
-        jsfxFontScale = getFontScaleForTrack(trackGUID)
-        jsfxBgColor = getBgColorForTrack(trackGUID)
+        cachedTrackGUID = getTrackGUID(currentTrack) or ""
+        noteText, jsfxFontScale, jsfxBgColor = loadTrackNoteBundle(cachedTrackGUID, 0, currentTrack)
         jsfxBgColorU32 = pack_argb(jsfxBgColor[1], jsfxBgColor[2], jsfxBgColor[3], 1.0)
       end
     end
+    reaper.Undo_EndBlock("Floop Scratchpad: Migrate V1 Notes", -1)
   end
   
   reaper.ImGui_SameLine(ctx)
@@ -1343,7 +1567,7 @@ local function renderUI()
         
         reaper.ImGui_Text(ctx, 'TAKING NOTES')
         reaper.ImGui_BulletText(ctx, 'Type your notes in the text area')
-        reaper.ImGui_BulletText(ctx, 'JSFX displays up to 200 characters (extra text is truncated)')
+        reaper.ImGui_BulletText(ctx, 'JSFX displays up to 1000 bytes (extra text is truncated)')
         reaper.ImGui_BulletText(ctx, 'Character count is displayed below the text area')
         reaper.ImGui_Spacing(ctx)
         
@@ -1402,18 +1626,28 @@ local function renderUI()
     if reaper.ImGui_BeginPopupModal(ctx, 'Confirm Clear', true, flags) then
       reaper.ImGui_Text(ctx, 'Clear all saved notes? This cannot be undone.')
       if reaper.ImGui_Button(ctx, 'Yes', 100, 30) then
-        local total = reaper.CountTracks(0)
-        for t = 0, total - 1 do
-          local tr = reaper.GetTrack(0, t)
-          local guid = reaper.GetTrackGUID(tr)
-          if guid then
-             reaper.SetProjExtState(0, "FloopScratchpad", guid, "")
-             refreshJSFXForTrack(tr)
+        reaper.Undo_BeginBlock()
+        reaper.PreventUIRefresh(1)
+        local okClear = pcall(function()
+          local total = reaper.CountTracks(0)
+          for t = -1, total - 1 do
+            local tr = (t == -1) and reaper.GetMasterTrack(0) or reaper.GetTrack(0, t)
+            if tr and isValidTrack(tr, 0) then
+              local guid = reaper.GetTrackGUID(tr)
+              if guid then
+                 reaper.GetSetMediaTrackInfo_String(tr, "P_EXT:FLOOP_NOTE_DATA", "", true)
+                 reaper.SetProjExtState(0, "FloopScratchpad", guid, "")
+                 refreshJSFXForTrack(tr, 0)
+              end
+            end
           end
-        end
+        end)
+        reaper.PreventUIRefresh(-1)
+        reaper.Undo_EndBlock("Floop Scratchpad: Clear All Notes", -1)
         noteText = ""
         isDirty = false
-        statusMsg = '✅ All notes cleared from project'
+        lastEditTime = 0
+        statusMsg = okClear and '✅ All notes cleared from project' or '❌ Error clearing notes'
         showConfirmClear = false
         reaper.ImGui_CloseCurrentPopup(ctx)
       end
@@ -1431,17 +1665,23 @@ local function renderUI()
   return requestClose
 end
 
-local non_sync_boot = true
-
 local function mainLoop()
   local currentProject, currentProjectPath = reaper.EnumProjects(-1)
   
   if lastProjectPtr ~= nil then
-    if currentProject ~= lastProjectPtr then
-       -- Sync ExtState to gmem on project change
+    if currentProject ~= lastProjectPtr or currentProjectPath ~= lastProjectPath then
+       -- Flush edits to previous project before switch
+       if isDirty and currentTrack and isValidTrack(currentTrack, lastProjectPtr) then
+         performSave(currentTrack, noteText, lastProjectPtr)
+       end
        lastProjectPtr = currentProject
        lastProjectPath = currentProjectPath
-       currentTrack = nil 
+       currentTrack = nil
+       cachedTrackGUID = ""
+       cachedTrackName = ""
+       noteText = ""
+       isDirty = false
+       lastEditTime = 0
        refreshAllJSFXReaders()
        statusMsg = "✅ Project changed: Notes synced"
     end
@@ -1454,16 +1694,8 @@ local function mainLoop()
   Theme.Tick()
   Theme.Push(ctx)
   
-  if lastProjectPtr ~= nil and currentProject ~= lastProjectPtr then
-     -- Handled above
-  elseif non_sync_boot then
-     refreshAllJSFXReaders()
-     non_sync_boot = false
-  end
-  
   reaper.ImGui_SetNextWindowSizeConstraints(ctx, 440, 480, 4000, 4000)
   reaper.ImGui_SetNextWindowSize(ctx, 460, 560, reaper.ImGui_Cond_FirstUseEver())
-  -- Remove NoSavedSettings to allow palette saving
   local visible, open = reaper.ImGui_Begin(ctx, 'Floop Scratchpad', true, reaper.ImGui_WindowFlags_NoCollapse())
   local requestClose = false
   
@@ -1480,12 +1712,12 @@ local function mainLoop()
   end
 end
 
--- Init
 initializeUI()
 mainLoop()
 
 reaper.atexit(function()
-  if isDirty and currentTrack and isValidTrack(currentTrack) then
-    performSave(currentTrack, noteText)
+  local targetProj = lastProjectPtr or 0
+  if isDirty and currentTrack and isValidTrack(currentTrack, targetProj) then
+    performSave(currentTrack, noteText, targetProj)
   end
 end)

@@ -1,42 +1,44 @@
 # Floop Scratchpad
 
-![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Version](https://img.shields.io/badge/Version-2.1.2-green) ![ReaPack](https://img.shields.io/badge/ReaPack-Install-blueviolet)
+![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Version](https://img.shields.io/badge/Version-2.2.0-green) ![ReaPack](https://img.shields.io/badge/ReaPack-Install-blueviolet)
 
 **Track Notes System for REAPER.**
 
 
 ## Overview
 
-**Floop Scratchpad** is a REAPER script that lets you write, view, and manage notes per track directly in your DAW.
-With the massive **V2.0 update**, all notes are saved natively inside your `.rpp` project file using `ProjExtState`, completely eliminating the need for external text files or background startup scripts.
-The script generates a companion JSFX (FloopNoteReader) that displays your notes in the Track/Mixer panels when embedding is enabled, complete with custom background colors and native word-wrapping.
+**Floop Scratchpad** is a REAPER script that lets you write, view, and manage notes per track — including the **Master Track** — directly inside your DAW.
+All notes are saved natively inside your `.rpp` project file using track-level `P_EXT` and `ProjExtState` persistence, eliminating the need for external text files or background startup scripts while preserving notes across Undo, track duplication, Track Templates, and multi-tab workflows.
+The script generates a companion JSFX (`FloopNoteReader`) that displays your notes in the Track/Mixer panels when embedding is enabled, complete with custom background colors, saved palettes, and UTF-8 safe word-wrapping.
 
 ## Screenshots
 <p align="center"> 
   <a href="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2.png" target="_blank">
-    <img src="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2.png" width="700" style="border: 1px solid #27a086ff;" alt="Floop Hunter Framework Action">
+    <img src="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2.png" width="700" style="border: 1px solid #27a086ff;" alt="Floop Scratchpad V2">
   </a>
 </p>
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2-original theme.png" target="_blank">
-    <img src="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2-original theme.png" width="48%" style="border: 1px solid #27a086ff; margin-right: 1%;" alt="Floop Scrtachpad V2 Original Theme">
+    <img src="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2-original theme.png" width="48%" style="border: 1px solid #27a086ff; margin-right: 1%;" alt="Floop Scratchpad V2 Original Theme">
   </a>
   <a href="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2-dynamic-theme.png" target="_blank">
-    <img src="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2-dynamic-theme.png" width="48%" style="border: 1px solid #27a086ff;" alt="Floop Scrtachpad V2 Dynamic Theme">
+    <img src="https://raw.githubusercontent.com/floop-s/floops-reaper-scripts/main/assets/floop-scratchpad-v2-dynamic-theme.png" width="48%" style="border: 1px solid #27a086ff;" alt="Floop Scratchpad V2 Dynamic Theme">
   </a>
 </p>
 
 
 
-## Key Features (V2)
+## Key Features
 
-*   **Native Project Saving**: Notes are stored directly inside your `.rpp` file. No external `.txt` files to manage or lose.
-*   **Dynamic UI Theme**: Toggle "UI Theme" to instantly match Floop Scratchpad's colors with your current REAPER theme.
-*   **JSFX Background Color Picker**: Choose a custom background color for the JSFX reader on a per-track basis.
-*   **Native Word-Wrapping**: The JSFX reader now dynamically wraps text to fit your Track Control Panel width.
+*   **Master Track & Regular Track Support**: Take, embed, sync, and clear notes on any regular track as well as the Master Track.
+*   **Native Project & Track Persistence**: Notes are stored directly inside your `.rpp` file (`P_EXT` + `ProjExtState`), surviving Undo (`Ctrl+Z`), track duplication, Track Templates, and cross-tab copy/paste with automatic independent track IDs.
+*   **Multi-Tab Safety & Debounced Autosave**: Edits auto-save after 0.7s of inactivity and flush safely to the originating project tab before switching tabs.
+*   **Dynamic UI Theme Engine**: Toggle "UI Theme" to automatically adapt dark and light REAPER themes with contrast-checked surfaces, borders, scrollbars, and brand accents.
+*   **JSFX Background Color Picker**: Per-track custom background colors with adaptive light/dark text contrast and a 5-slot saved palette.
+*   **UTF-8 Safe Word-Wrapping**: The JSFX reader dynamically wraps text on width, height, and font-size changes, safely breaking long unbroken words without splitting UTF-8 characters.
 *   **High-DPI / Retina Ready**: Crisp, clear fonts on 4K and Mac Retina displays.
-*   **Migrate V1**: One-click button to safely import your old external text notes into the new V2 format.
+*   **Migrate V1**: One-click button to safely import legacy external `_notes.txt` files into the native V2 format.
 *   **Zero Background Overhead**: The old startup background script is **no longer needed** and can be safely removed from your SWS actions.
 
 ## Requirements
@@ -77,9 +79,9 @@ The easiest way to install and keep the script updated is via **ReaPack**.
 ## Usage
 
 1.  **Launch** "Floop Scratchpad" from the Actions List.
-2.  **Select a track**: Its name and GUID appear in the interface.
-3.  **Type notes** and adjust Text Size or Background Color.
-4.  **Save**: Notes auto-save when switching tracks. You can also press **Ctrl+S** / **Cmd+S** to save instantly, or **Ctrl+Enter** / **Cmd+Enter** to save and close the window immediately. Pressing **ESC** will close the window safely (auto-saving if needed).
+2.  **Select any track** (including the **Master Track**): its name and GUID appear in the interface.
+3.  **Type notes** and adjust Text Size (slider or 14–40 px numeric input) or Background Color.
+4.  **Save**: Notes auto-save after **0.7s** of inactivity, when switching tracks, and when switching project tabs. You can also press **Ctrl+S** / **Cmd+S** to save instantly, or **Ctrl+Enter** / **Cmd+Enter** to save and close immediately. Pressing **ESC** closes the window safely (auto-saving if needed).
 
 ### Embedding Notes in TCP / MCP
 
@@ -89,6 +91,16 @@ The easiest way to install and keep the script updated is via **ReaPack**.
    *   Future instances will automatically embed themselves in the track panel!
 
 ## Changelog
+
+### v2.2.0
+*   **Added**: Full Master Track support (selection, embedded JSFX reader, sync, and `Clear All Notes`).
+*   **Added**: 0.7s debounced autosave while typing, protecting edits before external `Ctrl+S` or tab switches.
+*   **Added**: Track-level persistence (`P_EXT`) alongside `ProjExtState`, making `Clear All Notes` Undo-safe (`Ctrl+Z`) and preserving notes on Duplicate Track, Track Templates, and cross-tab copy.
+*   **Fixed**: Multi-tab data loss when switching projects with unsaved edits or switching to tabs with no selected track.
+*   **Fixed**: JSFX duplicate creation when renaming `FloopNoteReader` on a track, plus UTF-8 truncation and line-ending (`CRLF`/`LF`) edge cases.
+*   **Improved**: Dynamic Theme Engine V2 with full dark/light contrast, complete ImGui widget coverage, and 4 Hz theme polling.
+*   **Improved**: JSFX word-wrapping now adapts to height/font-size changes and breaks long unbroken words safely.
+*   **Improved**: Atomic Undo blocks on FX/clear/migrate actions, conditional slider sync, and faster single-read note loading.
 
 ### v2.1.2
 * **UX/Performance Improved:** Advanced dynamic theme engine fixes the light-theme bug on modern REAPER defaults and drastically reduces CPU usage.
