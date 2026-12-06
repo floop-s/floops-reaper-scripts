@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Floop's Reaper Scripts" commit="a42a0a7e0d57d1b7e24ad55803b5352d66bd2ce3">
+<index version="1" name="Floop's Reaper Scripts" commit="dbca68d3142c754473c19ee273e99843cceb0a21">
   <category name="effects/floop-chrominator">
     <reapack name="floop-chrominator.jsfx" type="effect" desc="Floop Chrominator (Stereo Analog Saturator)">
       <version name="1.1.0" author="Floop-s" time="2026-01-12T13:21:00Z">
@@ -179,6 +179,13 @@ GFX: Re-engineered Goniometer rendering for true lossless visualization of every
       <version name="1.0.0" author="Floop-s" time="2026-07-02T04:49:42Z">
         <source main="main">https://github.com/floop-s/floops-reaper-scripts/raw/95857bdb80be675f4fbe905f183f62fc61b99ffd/scripts/floop-bill-the-pain-clock/floop-bill-the-pain-clock.lua</source>
         <source file="floop-bill-the-pain-clock-daemon.lua">https://github.com/floop-s/floops-reaper-scripts/raw/95857bdb80be675f4fbe905f183f62fc61b99ffd/scripts/floop-bill-the-pain-clock/floop-bill-the-pain-clock-daemon.lua</source>
+      </version>
+      <version name="1.1.0" author="Floop-s" time="2026-12-06T08:05:01Z">
+        <changelog><![CDATA[- Fix session loss on save, multi-tab/sleep time jumps, IPC drops, and .RPP CSV export
+- Upgrade to Dynamic Theme Engine V2 (Dark/Light, live switch) and add timer Status indicator
+- Optimize defer loops, opt-in persistence, modal shortcut guards, and daemon startup sync]]></changelog>
+        <source main="main">https://github.com/floop-s/floops-reaper-scripts/raw/dbca68d3142c754473c19ee273e99843cceb0a21/scripts/floop-bill-the-pain-clock/floop-bill-the-pain-clock.lua</source>
+        <source file="floop-bill-the-pain-clock-daemon.lua">https://github.com/floop-s/floops-reaper-scripts/raw/dbca68d3142c754473c19ee273e99843cceb0a21/scripts/floop-bill-the-pain-clock/floop-bill-the-pain-clock-daemon.lua</source>
       </version>
     </reapack>
   </category>
