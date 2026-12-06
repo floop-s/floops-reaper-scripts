@@ -1,7 +1,11 @@
 -- @description Floop Bill The Pain Clock
--- @version 1.0.0
+-- @version 1.1.0
 -- @author Floop-s
 -- @license GPL-3.0
+-- @changelog
+--   - Fix session loss on save, multi-tab/sleep time jumps, IPC drops, and .RPP CSV export
+--   - Upgrade to Dynamic Theme Engine V2 (Dark/Light, live switch) and add timer Status indicator
+--   - Optimize defer loops, opt-in persistence, modal shortcut guards, and daemon startup sync
 -- @about
 --   Background time-tracking utility for REAPER designed for billing and project management.
 --   
@@ -32,6 +36,7 @@ local EXT_SECTION = "FLOOP_BILL_PAIN_CLOCK"
 local EXT_KEY = "v2"
 
 local KEY_HB = "DAEMON_HB"
+local KEY_LOCK = "DAEMON_LOCK"
 local KEY_CMD = "CMD"
 local KEY_CMD_ACK = "CMD_ACK"
 local KEY_CMD_SEQ = "CMD_SEQ"
@@ -66,8 +71,14 @@ local PHASE_COLORS = {
   { 241, 196, 15 },  -- Revisions (Yellow)
 }
 
+local function clampByte(v)
+  if v < 0 then return 0 end
+  if v > 255 then return 255 end
+  return math.floor(v)
+end
+
 local function rgba(r, g, b, a)
-  return (math.floor(r) << 24) | (math.floor(g) << 16) | (math.floor(b) << 8) | math.floor(a * 255)
+  return (clampByte(r) << 24) | (clampByte(g) << 16) | (clampByte(b) << 8) | clampByte(a * 255)
 end
 
 local function get_phase_colors(i)
@@ -83,14 +94,25 @@ local PROJ_POLL_SEC = 0.5
 local DAEMON_POLL_SEC = 0.25
 local DAEMON_ALIVE_SEC = 5.0
 local INIT_DAEMON_WAIT_SEC = 1.0
-local INIT_DAEMON_RETRY_SEC = 0.05
 
 local function now() return reaper.time_precise() end
 local function clamp0(x) return (x and x > 0) and x or 0 end
-local function proj_guid(proj)
-  if type(proj) ~= "userdata" then return "" end
-  if not reaper.GetProjectGUID then return "" end
-  return reaper.GetProjectGUID(proj) or ""
+
+local function split_tabs(s)
+  local parts = {}
+  local pos = 1
+  local len = #s
+  while pos <= len + 1 do
+    local idx = string.find(s, "\t", pos, true)
+    if idx then
+      parts[#parts + 1] = string.sub(s, pos, idx - 1)
+      pos = idx + 1
+    else
+      parts[#parts + 1] = string.sub(s, pos)
+      break
+    end
+  end
+  return parts
 end
 
 local function is_project_valid(proj)
@@ -108,9 +130,8 @@ local function is_project_valid(proj)
   return false
 end
 
-local function proj_persist_id(proj)
+local function ensure_proj_persist_id(proj)
   if not is_project_valid(proj) then return "" end
-  local guid = reaper.GetProjectGUID and (reaper.GetProjectGUID(proj) or "") or ""
   local _, id = reaper.GetProjExtState(proj, EXT_SECTION, PROJ_ID_KEY)
   if not id or id == "" then
     id = reaper.genGuid and reaper.genGuid("") or string.format("PERSIST_%d", math.floor(now() * 1000000))
@@ -119,116 +140,229 @@ local function proj_persist_id(proj)
   return id
 end
 
--- ===========================================================
--- Theme Engine
--- ===========================================================
-local Theme = { colors = nil, special = nil, _pushed_cols = 0, _pushed_vars = 0, last_bg_native = -1 }
+-- Ephemeral key until project is opted in
+local function proj_session_key(proj)
+  if not is_project_valid(proj) then return "" end
+  local _, id = reaper.GetProjExtState(proj, EXT_SECTION, PROJ_ID_KEY)
+  if id and id ~= "" then return id end
+  local has_v2, s_v2 = reaper.GetProjExtState(proj, EXT_SECTION, EXT_KEY)
+  if has_v2 and s_v2 ~= "" then return ensure_proj_persist_id(proj) end
+  local has_v1, s_v1 = reaper.GetProjExtState(proj, EXT_SECTION, "v1")
+  if has_v1 and s_v1 ~= "" then return ensure_proj_persist_id(proj) end
+  return "MEM_" .. tostring(proj)
+end
 
-local function GenerateDynamicTheme()
-  local bg_native = reaper.GetThemeColor("col_main_bg2", 0)
-  local text_native = reaper.GetThemeColor("col_main_text2", 0)
+-- ===========================================================
+-- Theme Engine (V2)
+-- ===========================================================
+local Theme = {
+  colors = nil,
+  special = nil,
+  is_dark = true,
+  accent_override = nil,
+  last_theme_file = "",
+  last_bg_raw = nil,
+  last_txt_raw = nil,
+  last_poll_time = 0,
+  _pushed_cols = 0,
+  _pushed_vars = 0
+}
 
+local function mix(r1, g1, b1, r2, g2, b2, t)
+  return r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t
+end
+
+local function luma(r, g, b)
+  return 0.299 * r + 0.587 * g + 0.114 * b
+end
+
+local function GenerateDynamicTheme(accent_override)
+  local raw_bg = reaper.GetThemeColor("col_main_bg2", 0)
+  local raw_txt = reaper.GetThemeColor("col_main_text2", 0)
+
+  local bg_native = raw_bg
+  if bg_native == -1 then bg_native = reaper.GetThemeColor("genlist_bg", 0) end
   if bg_native == -1 then bg_native = reaper.ColorToNative(27, 27, 27) end
-  if text_native == -1 then text_native = reaper.ColorToNative(232, 232, 232) end
 
   local bg_r, bg_g, bg_b = reaper.ColorFromNative(bg_native)
-  local txt_r, txt_g, txt_b = reaper.ColorFromNative(text_native)
+  local bg_l = luma(bg_r, bg_g, bg_b)
+  local is_dark = bg_l < 138
 
-  local luminance = (0.299 * bg_r + 0.587 * bg_g + 0.114 * bg_b)
-  local is_dark = luminance < 128
-
-  local txt_luminance = (0.299 * txt_r + 0.587 * txt_g + 0.114 * txt_b)
-  if is_dark and txt_luminance < 180 then
-    txt_r, txt_g, txt_b = 210, 212, 220
-  elseif (not is_dark) and txt_luminance > 80 then
-    txt_r, txt_g, txt_b = 40, 40, 40
+  local text_native = raw_txt
+  if text_native == -1 then text_native = reaper.GetThemeColor("genlist_fg", 0) end
+  local txt_r, txt_g, txt_b
+  if text_native == -1 then
+    if is_dark then txt_r, txt_g, txt_b = 232, 234, 240 else txt_r, txt_g, txt_b = 28, 30, 34 end
+  else
+    txt_r, txt_g, txt_b = reaper.ColorFromNative(text_native)
   end
 
-  local function rgba(r, g, b, a)
-    return (math.floor(r) << 24) | (math.floor(g) << 16) | (math.floor(b) << 8) | math.floor(a * 255)
+  -- Minimum bg/text contrast
+  if math.abs(bg_l - luma(txt_r, txt_g, txt_b)) < 105 then
+    if is_dark then
+      txt_r, txt_g, txt_b = (bg_l > 95) and 245 or 228, (bg_l > 95) and 246 or 230, (bg_l > 95) and 250 or 236
+    else
+      txt_r, txt_g, txt_b = 28, 30, 34
+    end
   end
 
-  local function mix(r1, g1, b1, r2, g2, b2, t)
-    return r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t
+  local frame_r, frame_g, frame_b
+  local frame_h_r, frame_h_g, frame_h_b
+  local frame_a_r, frame_a_g, frame_a_b
+  local btn_r, btn_g, btn_b
+  local btn_h_r, btn_h_g, btn_h_b
+  local btn_a_r, btn_a_g, btn_a_b
+  local title_r, title_g, title_b
+  local title_a_r, title_a_g, title_a_b
+  local child_r, child_g, child_b
+  local scroll_bg_r, scroll_bg_g, scroll_bg_b
+  local scroll_r, scroll_g, scroll_b
+  local border_alpha
+
+  if is_dark then
+    frame_r, frame_g, frame_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.24)
+    frame_h_r, frame_h_g, frame_h_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.08)
+    frame_a_r, frame_a_g, frame_a_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.14)
+    btn_r, btn_g, btn_b             = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.10)
+    btn_h_r, btn_h_g, btn_h_b       = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.18)
+    btn_a_r, btn_a_g, btn_a_b       = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.26)
+    title_r, title_g, title_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.28)
+    title_a_r, title_a_g, title_a_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.18)
+    child_r, child_g, child_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.15)
+    scroll_bg_r, scroll_bg_g, scroll_bg_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.20)
+    scroll_r, scroll_g, scroll_b    = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, 0.25)
+    border_alpha = 0.18
+  else
+    frame_r, frame_g, frame_b       = mix(bg_r, bg_g, bg_b, 255, 255, 255, 0.65)
+    frame_h_r, frame_h_g, frame_h_b = mix(bg_r, bg_g, bg_b, 255, 255, 255, 0.85)
+    frame_a_r, frame_a_g, frame_a_b = 255, 255, 255
+    btn_r, btn_g, btn_b             = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.08)
+    btn_h_r, btn_h_g, btn_h_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.15)
+    btn_a_r, btn_a_g, btn_a_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.22)
+    title_r, title_g, title_b       = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.12)
+    title_a_r, title_a_g, title_a_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.18)
+    child_r, child_g, child_b       = mix(bg_r, bg_g, bg_b, 255, 255, 255, 0.35)
+    scroll_bg_r, scroll_bg_g, scroll_bg_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.06)
+    scroll_r, scroll_g, scroll_b    = mix(bg_r, bg_g, bg_b, 0, 0, 0, 0.28)
+    border_alpha = 0.28
   end
 
-  local frame_r, frame_g, frame_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, is_dark and 0.05 or 0.10)
-  local hover_r, hover_g, hover_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, is_dark and 0.12 or 0.18)
-  local active_r, active_g, active_b = mix(bg_r, bg_g, bg_b, txt_r, txt_g, txt_b, is_dark and 0.18 or 0.25)
-  local title_r, title_g, title_b = mix(bg_r, bg_g, bg_b, 0, 0, 0, is_dark and 0.2 or 0.05)
-
-  local acc_native = reaper.GetThemeColor("col_mi_selbg", 0)
-  if acc_native == -1 then acc_native = reaper.GetThemeColor("col_seltrack", 0) end
-  if acc_native == -1 then acc_native = reaper.ColorToNative(41, 140, 206) end
-  local acc_r, acc_g, acc_b = reaper.ColorFromNative(acc_native)
+  local acc_r, acc_g, acc_b
+  if accent_override then
+    acc_r, acc_g, acc_b = accent_override[1], accent_override[2], accent_override[3]
+  else
+    local acc_native = reaper.GetThemeColor("col_mi_selbg", 0)
+    if acc_native == -1 then acc_native = reaper.GetThemeColor("col_seltrack", 0) end
+    if acc_native == -1 then
+      acc_r, acc_g, acc_b = is_dark and 41 or 24, is_dark and 140 or 112, is_dark and 206 or 184
+    else
+      acc_r, acc_g, acc_b = reaper.ColorFromNative(acc_native)
+    end
+    -- Accent contrast guard
+    if math.abs(luma(acc_r, acc_g, acc_b) - bg_l) < 48 then
+      acc_r, acc_g, acc_b = is_dark and 41 or 24, is_dark and 140 or 112, is_dark and 206 or 184
+    end
+  end
 
   local colors = {
     [reaper.ImGui_Col_WindowBg()]             = rgba(bg_r, bg_g, bg_b, 1.0),
-    [reaper.ImGui_Col_ChildBg()]              = rgba(frame_r, frame_g, frame_b, 0.2),
-    [reaper.ImGui_Col_PopupBg()]              = rgba(bg_r, bg_g, bg_b, 0.95),
+    [reaper.ImGui_Col_ChildBg()]              = rgba(child_r, child_g, child_b, 1.0),
+    [reaper.ImGui_Col_PopupBg()]              = rgba(bg_r, bg_g, bg_b, 0.98),
     [reaper.ImGui_Col_Text()]                 = rgba(txt_r, txt_g, txt_b, 1.0),
-    [reaper.ImGui_Col_TextDisabled()]         = rgba(txt_r, txt_g, txt_b, 0.5),
+    [reaper.ImGui_Col_TextDisabled()]         = rgba(txt_r, txt_g, txt_b, 0.55),
+    [reaper.ImGui_Col_TextSelectedBg()]       = rgba(acc_r, acc_g, acc_b, 0.35),
     [reaper.ImGui_Col_TitleBg()]              = rgba(title_r, title_g, title_b, 1.0),
-    [reaper.ImGui_Col_TitleBgActive()]        = rgba(title_r, title_g, title_b, 1.0),
-    [reaper.ImGui_Col_TitleBgCollapsed()]     = rgba(title_r, title_g, title_b, 0.7),
-    [reaper.ImGui_Col_Button()]               = rgba(frame_r, frame_g, frame_b, 1.0),
-    [reaper.ImGui_Col_ButtonHovered()]        = rgba(hover_r, hover_g, hover_b, 1.0),
-    [reaper.ImGui_Col_ButtonActive()]         = rgba(active_r, active_g, active_b, 1.0),
+    [reaper.ImGui_Col_TitleBgActive()]        = rgba(title_a_r, title_a_g, title_a_b, 1.0),
+    [reaper.ImGui_Col_TitleBgCollapsed()]     = rgba(title_r, title_g, title_b, 0.75),
+    [reaper.ImGui_Col_MenuBarBg()]            = rgba(title_r, title_g, title_b, 1.0),
+    [reaper.ImGui_Col_Button()]               = rgba(btn_r, btn_g, btn_b, 1.0),
+    [reaper.ImGui_Col_ButtonHovered()]        = rgba(btn_h_r, btn_h_g, btn_h_b, 1.0),
+    [reaper.ImGui_Col_ButtonActive()]         = rgba(btn_a_r, btn_a_g, btn_a_b, 1.0),
     [reaper.ImGui_Col_FrameBg()]              = rgba(frame_r, frame_g, frame_b, 1.0),
-    [reaper.ImGui_Col_FrameBgHovered()]       = rgba(hover_r, hover_g, hover_b, 1.0),
-    [reaper.ImGui_Col_FrameBgActive()]        = rgba(active_r, active_g, active_b, 1.0),
-    [reaper.ImGui_Col_SliderGrab()]           = rgba(acc_r, acc_g, acc_b, 0.8),
+    [reaper.ImGui_Col_FrameBgHovered()]       = rgba(frame_h_r, frame_h_g, frame_h_b, 1.0),
+    [reaper.ImGui_Col_FrameBgActive()]        = rgba(frame_a_r, frame_a_g, frame_a_b, 1.0),
+    [reaper.ImGui_Col_SliderGrab()]           = rgba(acc_r, acc_g, acc_b, 0.85),
     [reaper.ImGui_Col_SliderGrabActive()]     = rgba(acc_r, acc_g, acc_b, 1.0),
-    [reaper.ImGui_Col_Border()]               = rgba(txt_r, txt_g, txt_b, 0.15),
-    [reaper.ImGui_Col_Separator()]            = rgba(txt_r, txt_g, txt_b, 0.15),
-    [reaper.ImGui_Col_SeparatorHovered()]     = rgba(txt_r, txt_g, txt_b, 0.3),
-    [reaper.ImGui_Col_SeparatorActive()]      = rgba(txt_r, txt_g, txt_b, 0.4),
-    [reaper.ImGui_Col_Header()]               = rgba(frame_r, frame_g, frame_b, 1.0),
-    [reaper.ImGui_Col_HeaderHovered()]        = rgba(hover_r, hover_g, hover_b, 1.0),
-    [reaper.ImGui_Col_HeaderActive()]         = rgba(active_r, active_g, active_b, 1.0),
-    [reaper.ImGui_Col_ResizeGrip()]           = rgba(acc_r, acc_g, acc_b, 0.5),
-    [reaper.ImGui_Col_ResizeGripHovered()]    = rgba(acc_r, acc_g, acc_b, 0.8),
+    [reaper.ImGui_Col_Border()]               = rgba(txt_r, txt_g, txt_b, border_alpha),
+    [reaper.ImGui_Col_Separator()]            = rgba(txt_r, txt_g, txt_b, border_alpha),
+    [reaper.ImGui_Col_SeparatorHovered()]     = rgba(txt_r, txt_g, txt_b, 0.38),
+    [reaper.ImGui_Col_SeparatorActive()]      = rgba(txt_r, txt_g, txt_b, 0.50),
+    [reaper.ImGui_Col_Header()]               = rgba(btn_r, btn_g, btn_b, 1.0),
+    [reaper.ImGui_Col_HeaderHovered()]        = rgba(btn_h_r, btn_h_g, btn_h_b, 1.0),
+    [reaper.ImGui_Col_HeaderActive()]         = rgba(btn_a_r, btn_a_g, btn_a_b, 1.0),
+    [reaper.ImGui_Col_ScrollbarBg()]          = rgba(scroll_bg_r, scroll_bg_g, scroll_bg_b, 1.0),
+    [reaper.ImGui_Col_ScrollbarGrab()]        = rgba(scroll_r, scroll_g, scroll_b, 0.75),
+    [reaper.ImGui_Col_ScrollbarGrabHovered()] = rgba(scroll_r, scroll_g, scroll_b, 0.90),
+    [reaper.ImGui_Col_ScrollbarGrabActive()]  = rgba(acc_r, acc_g, acc_b, 0.90),
+    [reaper.ImGui_Col_ResizeGrip()]           = rgba(acc_r, acc_g, acc_b, 0.45),
+    [reaper.ImGui_Col_ResizeGripHovered()]    = rgba(acc_r, acc_g, acc_b, 0.80),
     [reaper.ImGui_Col_ResizeGripActive()]     = rgba(acc_r, acc_g, acc_b, 1.0),
     [reaper.ImGui_Col_CheckMark()]            = rgba(acc_r, acc_g, acc_b, 1.0),
-    [reaper.ImGui_Col_PlotHistogram()]        = rgba(239, 142, 39, 1.0),
-    [reaper.ImGui_Col_PlotHistogramHovered()] = rgba(239, 142, 39, 1.0),
+    [reaper.ImGui_Col_ModalWindowDimBg()]     = rgba(0, 0, 0, is_dark and 0.55 or 0.30),
   }
 
+  -- Optional ReaImGui v0.9/v0.10+ colors
+  if reaper.ImGui_Col_Tab then colors[reaper.ImGui_Col_Tab()] = rgba(btn_r, btn_g, btn_b, 1.0) end
+  if reaper.ImGui_Col_TabHovered then colors[reaper.ImGui_Col_TabHovered()] = rgba(btn_h_r, btn_h_g, btn_h_b, 1.0) end
+  if reaper.ImGui_Col_TabSelected then
+    colors[reaper.ImGui_Col_TabSelected()] = rgba(acc_r, acc_g, acc_b, is_dark and 0.85 or 0.25)
+  elseif reaper.ImGui_Col_TabActive then
+    colors[reaper.ImGui_Col_TabActive()] = rgba(acc_r, acc_g, acc_b, is_dark and 0.85 or 0.25)
+  end
+  if reaper.ImGui_Col_TableHeaderBg then colors[reaper.ImGui_Col_TableHeaderBg()] = rgba(title_r, title_g, title_b, 1.0) end
+  if reaper.ImGui_Col_TableBorderStrong then colors[reaper.ImGui_Col_TableBorderStrong()] = rgba(txt_r, txt_g, txt_b, border_alpha) end
+  if reaper.ImGui_Col_TableBorderLight then colors[reaper.ImGui_Col_TableBorderLight()] = rgba(txt_r, txt_g, txt_b, border_alpha * 0.6) end
+  if reaper.ImGui_Col_TableRowBg then colors[reaper.ImGui_Col_TableRowBg()] = rgba(0, 0, 0, 0.0) end
+  if reaper.ImGui_Col_TableRowBgAlt then colors[reaper.ImGui_Col_TableRowBgAlt()] = rgba(txt_r, txt_g, txt_b, 0.04) end
+  if reaper.ImGui_Col_NavHighlight then colors[reaper.ImGui_Col_NavHighlight()] = rgba(acc_r, acc_g, acc_b, 0.80) end
+
+  local hover_delta = is_dark and 20 or -20
+  local active_delta = is_dark and -20 or -38
   local special = {
-    accent = rgba(acc_r, acc_g, acc_b, 1.0),
-    accent_hover = rgba(math.min(255, acc_r + 20), math.min(255, acc_g + 20), math.min(255, acc_b + 20), 1.0),
-    accent_active = rgba(math.max(0, acc_r - 20), math.max(0, acc_g - 20), math.max(0, acc_b - 20), 1.0),
-    warn = rgba(239, 142, 39, 1.0),
-    error = rgba(255, 77, 79, 1.0),
-    ok = rgba(38, 226, 68, 1.0),
-    text_muted = rgba(txt_r, txt_g, txt_b, 0.6),
-    white = rgba(255, 255, 255, 1.0),
+    accent        = rgba(acc_r, acc_g, acc_b, 1.0),
+    accent_hover  = rgba(acc_r + hover_delta, acc_g + hover_delta, acc_b + hover_delta, 1.0),
+    accent_active = rgba(acc_r + active_delta, acc_g + active_delta, acc_b + active_delta, 1.0),
+    warn          = is_dark and rgba(239, 142, 39, 1.0) or rgba(196, 102, 10, 1.0),
+    error         = is_dark and rgba(255, 77, 79, 1.0)  or rgba(204, 41, 43, 1.0),
+    ok            = is_dark and rgba(38, 226, 68, 1.0)  or rgba(22, 148, 48, 1.0),
+    text_muted    = rgba(txt_r, txt_g, txt_b, 0.60),
+    white         = rgba(255, 255, 255, 1.0),
   }
 
-  return colors, special, bg_native
+  return colors, special, is_dark, raw_bg, raw_txt
 end
 
-function Theme.Init()
-  Theme.colors, Theme.special, Theme.last_bg_native = GenerateDynamicTheme()
+function Theme.Init(accent_override)
+  if accent_override ~= nil then Theme.accent_override = accent_override end
+  Theme.last_theme_file = reaper.GetLastColorThemeFile and (reaper.GetLastColorThemeFile() or "") or ""
+  Theme.colors, Theme.special, Theme.is_dark, Theme.last_bg_raw, Theme.last_txt_raw = GenerateDynamicTheme(Theme.accent_override)
 end
 
 function Theme.Tick()
-  local current_bg = reaper.GetThemeColor("col_main_bg2", 0)
-  if current_bg ~= Theme.last_bg_native then
+  local t = now()
+  if (t - Theme.last_poll_time) < 0.25 then return end
+  Theme.last_poll_time = t
+
+  local theme_file = reaper.GetLastColorThemeFile and (reaper.GetLastColorThemeFile() or "") or ""
+  local raw_bg = reaper.GetThemeColor("col_main_bg2", 0)
+  local raw_txt = reaper.GetThemeColor("col_main_text2", 0)
+  if theme_file ~= Theme.last_theme_file or raw_bg ~= Theme.last_bg_raw or raw_txt ~= Theme.last_txt_raw then
     Theme.Init()
   end
 end
 
-function Theme.Push(ctx)
+function Theme.Push(ctx, rounding)
+  rounding = rounding or 6.0
   local count = 0
   for col, val in pairs(Theme.colors) do
     reaper.ImGui_PushStyleColor(ctx, col, val)
     count = count + 1
   end
   Theme._pushed_cols = count
-  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowRounding(), UI_CONST.ROUNDING)
-  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(), UI_CONST.ROUNDING)
-  Theme._pushed_vars = 2
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowRounding(), rounding)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(), rounding)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), Theme.is_dark and 0.0 or 1.0)
+  Theme._pushed_vars = 3
 end
 
 function Theme.Pop(ctx)
@@ -282,26 +416,24 @@ local State = {
   sessions_view = {
     open = false,
     selected_idx = 0,
-    edit_text = ""
+    edit_text = "",
+    active_phases_buf = {},
   },
   proj = {
     ptr = nil,
     fn = "",
-    guid = "",
     live_id = "",
   },
   data = {
     phase = 1,
     auto_tracking = true,
     autosave_min = 10,
-    t = { 0, 0, 0, 0, 0, 0 },
   },
   rt = {
     next_proj_poll = 0,
     next_daemon_poll = 0,
     status = "Daemon offline",
     daemon_alive = false,
-    daemon_hb = 0,
     daemon_cpu = "0.00",
     cmd_ack = 0,
     pending_phase = nil,
@@ -372,45 +504,44 @@ local function GetCandidateKeys()
   return State.mappings.candidate_keys
 end
 
+local KEY_NAME_FALLBACK = nil
+
 local function GetKeyName(ctx, key_code)
   if not key_code then return "None" end
   if reaper.ImGui_GetKeyName then
     local name = reaper.ImGui_GetKeyName(ctx, key_code)
     if name and name ~= "" then return name end
   end
-  
-  -- Fallback mapping like floopa-station
-  local m = {}
-  -- Letters A-Z
-  for i = 65, 90 do
+
+  if not KEY_NAME_FALLBACK then
+    local m = {}
+    for i = 65, 90 do
       local ch = string.char(i)
-      local fn = reaper["ImGui_Key_"..ch]
+      local fn = reaper["ImGui_Key_" .. ch]
       if fn then m[fn()] = ch end
-  end
-  -- Digits 0-9
-  for i = 0, 9 do
-      local fn = reaper["ImGui_Key_"..i]
+    end
+    for i = 0, 9 do
+      local fn = reaper["ImGui_Key_" .. i]
       if fn then m[fn()] = tostring(i) end
-  end
-  -- Common controls
-  m[reaper.ImGui_Key_Space()] = "Space"
-  m[reaper.ImGui_Key_Enter()] = "Enter"
-  m[reaper.ImGui_Key_Tab()] = "Tab"
-  m[reaper.ImGui_Key_Escape()] = "Esc"
-  m[reaper.ImGui_Key_Backspace()] = "Bksp"
-  m[reaper.ImGui_Key_Delete()] = "Del"
-  -- Numpad
-  for i = 0, 9 do
-      local fn = reaper["ImGui_Key_Keypad"..i]
-      if fn then m[fn()] = "Num"..i end
-  end
-  -- F1-F12
-  for i = 1, 12 do
-      local fn = reaper["ImGui_Key_F"..i]
-      if fn then m[fn()] = "F"..i end
+    end
+    m[reaper.ImGui_Key_Space()] = "Space"
+    m[reaper.ImGui_Key_Enter()] = "Enter"
+    m[reaper.ImGui_Key_Tab()] = "Tab"
+    m[reaper.ImGui_Key_Escape()] = "Esc"
+    m[reaper.ImGui_Key_Backspace()] = "Bksp"
+    m[reaper.ImGui_Key_Delete()] = "Del"
+    for i = 0, 9 do
+      local fn = reaper["ImGui_Key_Keypad" .. i]
+      if fn then m[fn()] = "Num" .. i end
+    end
+    for i = 1, 12 do
+      local fn = reaper["ImGui_Key_F" .. i]
+      if fn then m[fn()] = "F" .. i end
+    end
+    KEY_NAME_FALLBACK = m
   end
 
-  return m[key_code] or ("Key " .. tostring(key_code))
+  return KEY_NAME_FALLBACK[key_code] or ("Key " .. tostring(key_code))
 end
 
 local function LoadMappings()
@@ -440,29 +571,66 @@ local function fmt_time_s(s)
   return string.format("%02d:%02d:%02d", h, m, ss)
 end
 
+local B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64_DEC = {}
+for i = 1, 64 do
+  B64_DEC[B64_ALPHA:byte(i)] = i - 1
+end
+
 local function b64_encode(s)
   if not s or s == "" then return "" end
   s = tostring(s)
-  local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  return ((s:gsub('.', function(x)
-      local r,b='',x:byte()
-      for i=8,1,-1 do r=r..(b%2^i-b%2^(i-1)>0 and '1' or '0') end
-      return r;
-  end)..'0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
-      if (#x < 6) then return '' end
-      local c=0
-      for i=1,6 do c=c+(x:sub(i,i)=='1' and 2^(6-i) or 0) end
-      return b:sub(c+1,c+1)
-  end)..({ '', '==', '=' })[#s%3+1])
+  local len = #s
+  local out = {}
+  local oi = 1
+  local i = 1
+  while i <= len do
+    local a = s:byte(i)
+    local b = s:byte(i + 1)
+    local c = s:byte(i + 2)
+    local n = (a << 16) | ((b or 0) << 8) | (c or 0)
+    local c1 = ((n >> 18) & 63) + 1
+    local c2 = ((n >> 12) & 63) + 1
+    local c3 = ((n >> 6) & 63) + 1
+    local c4 = (n & 63) + 1
+    out[oi]     = B64_ALPHA:sub(c1, c1)
+    out[oi + 1] = B64_ALPHA:sub(c2, c2)
+    out[oi + 2] = b and B64_ALPHA:sub(c3, c3) or "="
+    out[oi + 3] = c and B64_ALPHA:sub(c4, c4) or "="
+    oi = oi + 4
+    i = i + 3
+  end
+  return table.concat(out)
 end
 
-local function deserialize(s, current_guid)
-  if not s or s == "" then return nil end
-  
-  local parts = {}
-  for token in string.gmatch(s, "([^\t]+)") do
-    table.insert(parts, token)
+local function b64_decode(value)
+  if not value or value == "" then return "" end
+  local s = tostring(value)
+  local out = {}
+  local oi = 1
+  local acc = 0
+  local bits = 0
+  for i = 1, #s do
+    local byte = s:byte(i)
+    if byte == 61 then break end
+    local v = B64_DEC[byte]
+    if v then
+      acc = (acc << 6) | v
+      bits = bits + 6
+      if bits >= 8 then
+        bits = bits - 8
+        out[oi] = string.char((acc >> bits) & 255)
+        oi = oi + 1
+      end
+    end
   end
+  return table.concat(out)
+end
+
+local function deserialize(s)
+  if not s or s == "" then return nil end
+
+  local parts = split_tabs(s)
   
   local v = parts[1]
   if not v then return nil end
@@ -489,22 +657,7 @@ local function deserialize(s, current_guid)
           table.insert(s_parts, token)
         end
         if #s_parts >= 7 then
-          local note = ""
-          if v == "6" and s_parts[8] and s_parts[8] ~= "" then
-            local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-            local data = s_parts[8]:gsub('[^'..b..'=]', '')
-            note = (data:gsub('.', function(x)
-                if (x == '=') then return '' end
-                local r,f='',(b:find(x)-1)
-                for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end
-                return r;
-            end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
-                if (#x ~= 8) then return '' end
-                local c=0
-                for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end
-                return string.char(c)
-            end))
-          end
+          local note = (s_parts[8] and s_parts[8] ~= "") and b64_decode(s_parts[8]) or ""
           table.insert(d.sessions, {
             start_time = tonumber(s_parts[1]) or 0,
             t = {
@@ -521,7 +674,7 @@ local function deserialize(s, current_guid)
       end
     end
   else
-    local guid, phase, autotrack, autosave, t1, t2, t3, t4, t5, t6 = string.match(s,
+    local _, guid, phase, autotrack, autosave, t1, t2, t3, t4, t5, t6 = string.match(s,
       "^(%d+)\t([^\t]*)\t(%d+)\t(%d)\t?(%d*)\t([%d%.]+)\t([%d%.]+)\t([%d%.]+)\t([%d%.]+)\t([%d%.]+)\t?([%d%.]*)")
     
     if phase then
@@ -556,12 +709,9 @@ local function deserialize(s, current_guid)
   return d
 end
 
-local function deserialize_live(s, current_guid)
+local function deserialize_live(s)
   if not s or s == "" then return nil end
-  local parts = {}
-  for token in string.gmatch(s, "([^\t]+)") do
-    table.insert(parts, token)
-  end
+  local parts = split_tabs(s)
   
   local v = parts[1]
   if not v or (v ~= "2" and v ~= "3") then return nil end
@@ -582,22 +732,7 @@ local function deserialize_live(s, current_guid)
         table.insert(s_parts, token)
       end
       if #s_parts >= 7 then
-        local note = ""
-        if (v == "3" or v == "2") and s_parts[8] and s_parts[8] ~= "" then
-          local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-          local data = s_parts[8]:gsub('[^'..b..'=]', '')
-          note = (data:gsub('.', function(x)
-              if (x == '=') then return '' end
-              local r,f='',(b:find(x)-1)
-              for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end
-              return r;
-          end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
-              if (#x ~= 8) then return '' end
-              local c=0
-              for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end
-              return string.char(c)
-          end))
-        end
+        local note = (s_parts[8] and s_parts[8] ~= "") and b64_decode(s_parts[8]) or ""
         table.insert(sessions, {
           start_time = tonumber(s_parts[1]) or 0,
           t = {
@@ -663,18 +798,26 @@ end
 
 local function persist_proj_state()
   if not is_project_valid(State.proj.ptr) then return end
-  local s = serialize(State.data, State.proj.guid)
+  local persist_id = ensure_proj_persist_id(State.proj.ptr)
+  State.proj.live_id = persist_id
+  local s = serialize(State.data, persist_id)
   reaper.SetProjExtState(State.proj.ptr, EXT_SECTION, EXT_KEY, s)
 end
 
 local function load_proj_persisted(proj)
   if type(proj) ~= "userdata" then proj = select(1, reaper.EnumProjects(-1, "")) end
   if not is_project_valid(proj) then return end
-  local guid = proj_guid(proj)
   local has_ext, s = reaper.GetProjExtState(proj, EXT_SECTION, EXT_KEY)
+
+  if not has_ext or s == "" then
+    local has_v1, s_v1 = reaper.GetProjExtState(proj, EXT_SECTION, "v1")
+    if has_v1 and s_v1 ~= "" then
+      has_ext, s = has_v1, s_v1
+    end
+  end
   
   if has_ext and s ~= "" then
-    State.data = deserialize(s, guid) or { phase = 1, auto_tracking = true, autosave_min = 10, sessions = { { start_time = os.time(), t = { 0, 0, 0, 0, 0, 0 } } } }
+    State.data = deserialize(s) or { phase = 1, auto_tracking = true, autosave_min = 10, sessions = { { start_time = os.time(), t = { 0, 0, 0, 0, 0, 0 } } } }
     State.is_active = true
   else
     State.data = { phase = 1, auto_tracking = true, autosave_min = 10, sessions = { { start_time = os.time(), t = { 0, 0, 0, 0, 0, 0 } } } }
@@ -695,11 +838,10 @@ function Logic.UpdateProject(force)
   end
   local proj, fn = reaper.EnumProjects(-1, "")
   fn = fn or ""
-  local live_id = proj_persist_id(proj)
+  local live_id = proj_session_key(proj)
   if proj ~= State.proj.ptr or fn ~= State.proj.fn or live_id ~= State.proj.live_id then
     State.proj.ptr = proj
     State.proj.fn = fn
-    State.proj.guid = proj_guid(proj)
     State.proj.live_id = live_id
     load_proj_persisted(proj)
   end
@@ -713,17 +855,26 @@ local function daemon_cmd_ack()
   return tonumber(reaper.GetExtState(EXT_SECTION, KEY_CMD_ACK) or "") or 0
 end
 
+local function daemon_lock_recent()
+  local payload = reaper.GetExtState(EXT_SECTION, KEY_LOCK)
+  if not payload or payload == "" then return false end
+  local _, ts = payload:match("^([^\t]*)\t([%d%.]+)$")
+  local t0 = tonumber(ts or "") or 0
+  if t0 <= 0 then return false end
+  return (now() - t0) < DAEMON_ALIVE_SEC
+end
+
 local function daemon_alive()
   local hb = daemon_hb()
-  if hb <= 0 then return false, hb end
-  return (now() - hb) < DAEMON_ALIVE_SEC, hb
+  if hb > 0 and (now() - hb) < DAEMON_ALIVE_SEC then return true end
+  return daemon_lock_recent()
 end
 
 local function load_live_for_current_project()
   local live_id = State.proj.live_id or ""
   if live_id == "" then return end
   local s = reaper.GetExtState(EXT_SECTION, KEY_LIVE_PREFIX .. live_id)
-  local d, status = deserialize_live(s, State.proj.guid)
+  local d, status = deserialize_live(s)
   if d then
     local pending_phase = State.rt.pending_phase
     if pending_phase then
@@ -755,6 +906,7 @@ local function load_live_for_current_project()
     State.data = d
     if status and status ~= "" then
       State.rt.status = status
+      State.is_active = (status ~= "Inactive")
     end
   end
 end
@@ -766,9 +918,8 @@ function Logic.PollDaemon(force)
     State.rt.next_daemon_poll = t + DAEMON_POLL_SEC
   end
   State.rt.cmd_ack = daemon_cmd_ack()
-  local alive, hb = daemon_alive()
+  local alive = daemon_alive()
   State.rt.daemon_alive = alive
-  State.rt.daemon_hb = hb
   if alive then
     local cpu_str = reaper.GetExtState(EXT_SECTION, KEY_DAEMON_CPU)
     if cpu_str and cpu_str ~= "" then
@@ -813,42 +964,12 @@ local function phase_current_session_time(phase_idx)
   return sess.t[phase_idx] or 0
 end
 
-local function status_color(role_ok, role_warn, role_muted)
-  if State.rt.status == "Running" then return Theme.GetColor(role_ok) end
-  if State.rt.status == "Paused" then return Theme.GetColor(role_warn) end
-  return Theme.GetColor(role_muted)
-end
-
-
-local function Toggle(ctx, label, value)
-  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-  local dl = reaper.ImGui_GetWindowDrawList(ctx)
-
-  local height = reaper.ImGui_GetFrameHeight(ctx) * 0.6
-  local width = height * 1.8
-  local radius = height * 0.5
-  local y_offset = (reaper.ImGui_GetFrameHeight(ctx) - height) * 0.5
-
-  local clicked = reaper.ImGui_InvisibleButton(ctx, "##" .. label, width, height + y_offset)
-  local toggled = value
-  if clicked then
-    toggled = not toggled
-  end
-
-  local col_bg_off = 0x555555FF
-  local col_bg_on  = 0xff7602FF -- Floop Orange
-  local col_knob   = 0xFFFFFFFF
-
-  local bg_col     = toggled and col_bg_on or col_bg_off
-  reaper.ImGui_DrawList_AddRectFilled(dl, x, y + y_offset, x + width, y + height + y_offset, bg_col, radius)
-
-  local t = toggled and 1.0 or 0.0
-  local knob_x = x + radius + t * (width - radius * 2)
-  reaper.ImGui_DrawList_AddCircleFilled(dl, knob_x, y + y_offset + radius, radius * 0.8, col_knob)
-
-  reaper.ImGui_SameLine(ctx)
-  reaper.ImGui_Text(ctx, label)
-  return toggled, clicked
+local function status_color()
+  local st = State.rt.status
+  if st == "Running" then return Theme.GetColor("ok") end
+  if st == "Active" then return Theme.GetColor("accent") end
+  if st == "Paused" or st == "Global Pause" then return Theme.GetColor("warn") end
+  return Theme.GetColor("text_muted")
 end
 
 local function get_this_script_path()
@@ -1001,18 +1122,14 @@ local function daemon_path_from_ui()
 end
 
 local function start_daemon_now()
-  local hb = tonumber(reaper.GetExtState(EXT_SECTION, KEY_HB) or "") or 0
-  if hb > 0 and (now() - hb) < DAEMON_ALIVE_SEC then
+  if daemon_alive() then
     return true
   end
-  local daemon_path, _ = daemon_path_from_ui()
-  local _, daemon_cmd_name = ensure_script_registered(daemon_path)
-  if daemon_cmd_name and daemon_cmd_name ~= "" then
-    local cmd_id = reaper.NamedCommandLookup(daemon_cmd_name)
-    if cmd_id and cmd_id ~= 0 then
-      reaper.Main_OnCommand(cmd_id, 0)
-      return true
-    end
+  local daemon_path = daemon_path_from_ui()
+  local cmd_id = ensure_script_registered(daemon_path)
+  if cmd_id and cmd_id ~= 0 then
+    reaper.Main_OnCommand(cmd_id, 0)
+    return true
   end
   return false
 end
@@ -1029,7 +1146,9 @@ end
 local function send_cmd(action, value)
   if (State.proj.live_id or "") == "" then return end
   local id = next_cmd_id()
-  local payload = table.concat({ tostring(id), State.proj.live_id, action, tostring(value or "") }, "\t")
+  local line = table.concat({ tostring(id), State.proj.live_id, action, tostring(value or "") }, "\t")
+  local existing = reaper.GetExtState(EXT_SECTION, KEY_CMD)
+  local payload = (existing and existing ~= "" and #existing < 8192) and (existing .. "\n" .. line) or line
   reaper.SetExtState(EXT_SECTION, KEY_CMD, payload, false)
   return id
 end
@@ -1102,24 +1221,19 @@ local function escape_csv(s)
 end
 
 local function ExportCSV()
-  if not reaper.JS_Dialog_BrowseForSaveFile then
-    reaper.ShowMessageBox("Please install 'js_ReaScriptAPI' via ReaPack to use the CSV export dialog.",
-      "Missing Dependency", 0)
-    return
-  end
   local init_dir = ""
   local proj_fn = State.proj.fn
   local proj_name = "Unsaved_Project"
   if proj_fn ~= "" then
     init_dir = proj_fn:match("^(.*)[/\\]") or ""
-    proj_name = proj_fn:match("([^/\\]+)%.rpp$") or "Project"
+    proj_name = proj_fn:match("([^/\\]+)%.[rR][pP][pP]$") or "Project"
   end
   local default_filename = proj_name .. "_Billing.csv"
 
   local retval, file_path = reaper.JS_Dialog_BrowseForSaveFile("Export Project State", init_dir, default_filename,
     "CSV Files\0*.csv\0All Files\0*.*\0")
   if retval and file_path ~= "" then
-    if not file_path:match("%.csv$") then file_path = file_path .. ".csv" end
+    if not file_path:match("%.[cC][sS][vV]$") then file_path = file_path .. ".csv" end
     local f = io.open(file_path, "w")
     if f then
       local proj_title = ""
@@ -1137,7 +1251,6 @@ local function ExportCSV()
 
       f:write("Project,Title,Author,Export Date,Type,Start Time,Total Time,Setup/Prep,Tracking,Editing,Mixing,Mastering,Revisions,Notes\n")
       
-      -- Write Grand Total Line
       local total = fmt_time_s(total_time())
       local date_str = os.date("%Y-%m-%d %H:%M:%S")
       local line = string.format('"%s","%s","%s","%s",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n',
@@ -1152,7 +1265,6 @@ local function ExportCSV()
       )
       f:write(line)
 
-      -- Write Session Breakdown
       for i, sess in ipairs(State.data.sessions or {}) do
         local sess_total_sec = 0
         for j = 1, #PHASES do sess_total_sec = sess_total_sec + (sess.t[j] or 0) end
@@ -1185,7 +1297,14 @@ local function ExportCSV()
 end
 
 local function ProcessShortcuts(ctx)
-  if reaper.ImGui_IsPopupOpen(ctx, "Shortcut Mapping") then return end
+  if reaper.ImGui_IsAnyItemActive(ctx) then return end
+  if reaper.ImGui_IsPopupOpen(ctx, "Shortcut Mapping")
+    or reaper.ImGui_IsPopupOpen(ctx, "Session Notes")
+    or reaper.ImGui_IsPopupOpen(ctx, "Sessions")
+    or reaper.ImGui_IsPopupOpen(ctx, "Reset Project Data")
+    or reaper.ImGui_IsPopupOpen(ctx, "Help & Info") then
+    return
+  end
 
   for _, a in ipairs(State.mappings.actions) do
     local key_code = State.mappings.data[a.id]
@@ -1332,7 +1451,6 @@ local function DrawNotesModal(ctx)
   if State.notes.open then
     reaper.ImGui_OpenPopup(ctx, "Session Notes")
     State.notes.open = false
-    -- Load current session note
     local cur_sess = State.data.sessions and State.data.sessions[#State.data.sessions]
     State.notes.text = cur_sess and cur_sess.note or ""
   end
@@ -1444,19 +1562,21 @@ local function DrawSessionsModal(ctx)
       reaper.ImGui_Spacing(ctx)
 
       if sess then
-        local active_phases = {}
+        local active_count = 0
         for i = 1, #PHASES do
           if (sess.t[i] or 0) > 0 then
-            table.insert(active_phases, i)
+            active_count = active_count + 1
+            State.sessions_view.active_phases_buf[active_count] = i
           end
         end
 
-        if #active_phases > 0 then
+        if active_count > 0 then
           local table_flags = reaper.ImGui_TableFlags_BordersInnerV() | reaper.ImGui_TableFlags_SizingStretchProp()
           if reaper.ImGui_BeginTable(ctx, "sess_breakdown", 2, table_flags) then
-            for idx, i in ipairs(active_phases) do
-              if idx % 2 == 1 then reaper.ImGui_TableNextRow(ctx) end
-              reaper.ImGui_TableSetColumnIndex(ctx, (idx - 1) % 2)
+            for k = 1, active_count do
+              local i = State.sessions_view.active_phases_buf[k]
+              if k % 2 == 1 then reaper.ImGui_TableNextRow(ctx) end
+              reaper.ImGui_TableSetColumnIndex(ctx, (k - 1) % 2)
               local t_sec = sess.t[i] or 0
               reaper.ImGui_Text(ctx, PHASES[i].label .. ":")
               reaper.ImGui_SameLine(ctx)
@@ -1550,7 +1670,7 @@ local function DrawHelpModal(ctx)
       
       local function DrawHeader(text)
         if State.ui.font_large then reaper.ImGui_PushFont(ctx, State.ui.font_large, UI_CONST.FONT_SIZE_LARGE) end
-        reaper.ImGui_TextColored(ctx, 0xFFFFFFFF, text)
+        reaper.ImGui_Text(ctx, text)
         if State.ui.font_large then reaper.ImGui_PopFont(ctx) end
       end
 
@@ -1561,7 +1681,8 @@ local function DrawHelpModal(ctx)
       
       reaper.ImGui_Spacing(ctx)
       DrawHeader("2. Opt-in & Tracking Mechanics")
-      BulletTextWrapped(ctx, "Start Tracking for this Project: Tracking is strictly opt-in per project. Click this button to initialize tracking for the current REAPER tab.")
+      BulletTextWrapped(ctx, "Start Tracking: Tracking is strictly opt-in per project. Click this button to initialize tracking for the current REAPER tab without modifying untracked projects.")
+      BulletTextWrapped(ctx, "Status Indicator: Shows live timer state (Inactive, Active, Running, Paused, Global Pause) in the bottom-right corner.")
       BulletTextWrapped(ctx, "Idle Detection: Time pauses automatically after 5 minutes of inactivity (no mouse movement or REAPER interaction).")
       BulletTextWrapped(ctx, "Transport Override: Playing or Recording keeps the clock running continuously, bypassing the idle detection.")
       
@@ -1573,12 +1694,12 @@ local function DrawHelpModal(ctx)
       
       reaper.ImGui_Spacing(ctx)
       DrawHeader("4. Sessions & Data")
-      BulletTextWrapped(ctx, "Sessions: Time is automatically split into chronological sessions. A new session starts when you reopen a project or resume work after a long break.")
+      BulletTextWrapped(ctx, "Sessions: Time is automatically split into chronological sessions. A new session starts each time you reopen a project.")
       BulletTextWrapped(ctx, "Export CSV: Generates a detailed spreadsheet with the Grand Total and a breakdown of every individual session's duration and phase split.")
       
       reaper.ImGui_Spacing(ctx)
       DrawHeader("5. Customization")
-      BulletTextWrapped(ctx, "Key Mapping: Assign custom keyboard shortcuts to phases and Global Pause. To prevent conflicts with REAPER's native hotkeys (like markers), shortcuts are ONLY active when this UI window is focused.")
+      BulletTextWrapped(ctx, "Key Mapping: Assign custom keyboard shortcuts to phases and Global Pause. Shortcuts are only active when this UI window is focused and no text field or modal is open.")
       
       reaper.ImGui_Spacing(ctx)
       DrawHeader("6. Support")
@@ -1608,21 +1729,22 @@ local function DrawHelpModal(ctx)
   end
 end
 
+local AUTOSAVE_ITEMS = {
+  { label = "Off", minutes = 0 },
+  { label = "1 min", minutes = 1 },
+  { label = "5 min", minutes = 5 },
+  { label = "10 min", minutes = 10 },
+  { label = "15 min", minutes = 15 },
+  { label = "30 min", minutes = 30 },
+}
+
 local function DrawToolsPopup(ctx)
   if not reaper.ImGui_BeginPopup(ctx, "ToolsMenu") then
     return
   end
   reaper.ImGui_TextDisabled(ctx, "Autosave")
 
-  local autosave_items = {
-    { label = "Off", minutes = 0 },
-    { label = "1 min", minutes = 1 },
-    { label = "5 min", minutes = 5 },
-    { label = "10 min", minutes = 10 },
-    { label = "15 min", minutes = 15 },
-    { label = "30 min", minutes = 30 },
-  }
-  for _, item in ipairs(autosave_items) do
+  for _, item in ipairs(AUTOSAVE_ITEMS) do
     if reaper.ImGui_MenuItem(ctx, item.label, nil, State.data.autosave_min == item.minutes) then
       State.data.autosave_min = item.minutes
       send_cmd("SET_AUTOSAVE", State.data.autosave_min)
@@ -1685,7 +1807,7 @@ function UI.Draw()
   if not ensure_imgui_ctx() then return end
   Theme.Tick()
   local ctx = State.ui.ctx
-  Theme.Push(ctx)
+  Theme.Push(ctx, UI_CONST.ROUNDING)
 
   reaper.ImGui_SetNextWindowSizeConstraints(ctx, 520, 180, 9999, 9999)
   reaper.ImGui_SetNextWindowSize(ctx, 530, 200, reaper.ImGui_Cond_FirstUseEver())
@@ -1759,10 +1881,14 @@ function UI.Draw()
       end
     else
       if reaper.ImGui_Button(ctx, start_slot_lbl, start_slot_w) then
-        State.is_active = true
-        local s = serialize(State.data, State.proj.guid)
-        reaper.SetProjExtState(State.proj.ptr, EXT_SECTION, EXT_KEY, s)
-        send_cmd("ACTIVATE", "1")
+        if is_project_valid(State.proj.ptr) then
+          State.is_active = true
+          local persist_id = ensure_proj_persist_id(State.proj.ptr)
+          State.proj.live_id = persist_id
+          local s = serialize(State.data, persist_id)
+          reaper.SetProjExtState(State.proj.ptr, EXT_SECTION, EXT_KEY, s)
+          send_cmd("ACTIVATE", "1")
+        end
       end
     end
 
@@ -1849,11 +1975,24 @@ function UI.Draw()
     reaper.ImGui_Spacing(ctx)
 
     local daemon_col = State.rt.daemon_alive and Theme.GetColor("ok") or Theme.GetColor("error")
+    local daemon_lbl = State.rt.daemon_alive and string.format("Daemon: OK (CPU: %s%%)", State.rt.daemon_cpu) or "Daemon: NOT RUNNING"
     if daemon_col then
-      local label = State.rt.daemon_alive and string.format("Daemon: OK (CPU: %s%%)", State.rt.daemon_cpu) or "Daemon: NOT RUNNING"
-      reaper.ImGui_TextColored(ctx, daemon_col, label)
+      reaper.ImGui_TextColored(ctx, daemon_col, daemon_lbl)
     else
-      reaper.ImGui_Text(ctx, State.rt.daemon_alive and string.format("Daemon: OK (CPU: %s%%)", State.rt.daemon_cpu) or "Daemon: NOT RUNNING")
+      reaper.ImGui_Text(ctx, daemon_lbl)
+    end
+
+    if State.rt.daemon_alive and State.rt.status and State.rt.status ~= "" then
+      local st_lbl = "Status: " .. State.rt.status
+      local st_w = select(1, reaper.ImGui_CalcTextSize(ctx, st_lbl)) or 0
+      reaper.ImGui_SameLine(ctx)
+      reaper.ImGui_SetCursorPosX(ctx, math.max(reaper.ImGui_GetCursorPosX(ctx) or 0, window_w - st_w - style_item_spacing_x))
+      local st_col = status_color()
+      if st_col then
+        reaper.ImGui_TextColored(ctx, st_col, st_lbl)
+      else
+        reaper.ImGui_Text(ctx, st_lbl)
+      end
     end
 
     if State.rt.export_msg and (now() - (State.rt.export_msg_time or 0) < 3.0) then
@@ -1898,7 +2037,6 @@ end
 local function Init()
   ensure_startup_prompt()
   State.rt.init_deadline = now() + INIT_DAEMON_WAIT_SEC
-  State.rt.init_next_try = 0
   State.rt.init_started = false
 
   local function InitStep()
@@ -1914,10 +2052,9 @@ local function Init()
       return
     end
     local t = now()
-    if (not State.rt.init_started) and (t >= (State.rt.init_next_try or 0)) then
+    if not State.rt.init_started then
       start_daemon_now()
       State.rt.init_started = true
-      State.rt.init_next_try = t + INIT_DAEMON_RETRY_SEC
     end
     if t < (State.rt.init_deadline or 0) then
       reaper.defer(InitStep)

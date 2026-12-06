@@ -1,6 +1,6 @@
 -- @noindex
 -- @description Floop Bill The Pain Clock (Daemon)
--- @version 1.0.0
+-- @version 1.1.0
 -- @author Floop-s
 -- @license GPL-3.0
 -- @about
@@ -24,33 +24,111 @@ local ACTIVITY_POLL_SEC = 1.0
 local LIVE_POLL_SEC = 0.25
 local DAEMON_ALIVE_SEC = 5.0
 local DAEMON_LOCK_SEC = 5.0
+local MAX_DT_SEC = 5.0
+local SESSION_GC_POLL_SEC = 3.0
 
 local function now() return reaper.time_precise() end
 local function clamp0(x) return (x and x > 0) and x or 0 end
 
-local function proj_guid(proj)
-  if type(proj) ~= "userdata" then return "" end
-  if not reaper.GetProjectGUID then return "" end
-  return reaper.GetProjectGUID(proj) or ""
+
+local function split_tabs(s)
+  local parts = {}
+  local pos = 1
+  local len = #s
+  while pos <= len + 1 do
+    local idx = string.find(s, "\t", pos, true)
+    if idx then
+      parts[#parts + 1] = string.sub(s, pos, idx - 1)
+      pos = idx + 1
+    else
+      parts[#parts + 1] = string.sub(s, pos)
+      break
+    end
+  end
+  return parts
 end
 
-local function proj_persist_id(proj)
+local B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64_DEC = {}
+for i = 1, 64 do
+  B64_DEC[B64_ALPHA:byte(i)] = i - 1
+end
+
+local function b64_encode(s)
+  if not s or s == "" then return "" end
+  s = tostring(s)
+  local len = #s
+  local out = {}
+  local oi = 1
+  local i = 1
+  while i <= len do
+    local a = s:byte(i)
+    local b = s:byte(i + 1)
+    local c = s:byte(i + 2)
+    local n = (a << 16) | ((b or 0) << 8) | (c or 0)
+    local c1 = ((n >> 18) & 63) + 1
+    local c2 = ((n >> 12) & 63) + 1
+    local c3 = ((n >> 6) & 63) + 1
+    local c4 = (n & 63) + 1
+    out[oi]     = B64_ALPHA:sub(c1, c1)
+    out[oi + 1] = B64_ALPHA:sub(c2, c2)
+    out[oi + 2] = b and B64_ALPHA:sub(c3, c3) or "="
+    out[oi + 3] = c and B64_ALPHA:sub(c4, c4) or "="
+    oi = oi + 4
+    i = i + 3
+  end
+  return table.concat(out)
+end
+
+local function b64_decode(value)
+  if not value or value == "" then return "" end
+  local s = tostring(value)
+  local out = {}
+  local oi = 1
+  local acc = 0
+  local bits = 0
+  for i = 1, #s do
+    local byte = s:byte(i)
+    if byte == 61 then break end
+    local v = B64_DEC[byte]
+    if v then
+      acc = (acc << 6) | v
+      bits = bits + 6
+      if bits >= 8 then
+        bits = bits - 8
+        out[oi] = string.char((acc >> bits) & 255)
+        oi = oi + 1
+      end
+    end
+  end
+  return table.concat(out)
+end
+
+local function ensure_proj_persist_id(proj)
   if type(proj) ~= "userdata" then return "" end
-  
-  local guid = reaper.GetProjectGUID and (reaper.GetProjectGUID(proj) or "") or ""
   local _, id = reaper.GetProjExtState(proj, EXT_SECTION, PROJ_ID_KEY)
-  
   if not id or id == "" then
     id = reaper.genGuid and reaper.genGuid("") or string.format("PERSIST_%d", math.floor(now() * 1000000))
     reaper.SetProjExtState(proj, EXT_SECTION, PROJ_ID_KEY, id)
   end
-  
   return id
+end
+
+-- Ephemeral key until project is opted in
+local function proj_session_key(proj)
+  if type(proj) ~= "userdata" then return "" end
+  local _, id = reaper.GetProjExtState(proj, EXT_SECTION, PROJ_ID_KEY)
+  if id and id ~= "" then return id end
+  local has_v2, s_v2 = reaper.GetProjExtState(proj, EXT_SECTION, EXT_KEY)
+  if has_v2 and s_v2 ~= "" then return ensure_proj_persist_id(proj) end
+  local has_v1, s_v1 = reaper.GetProjExtState(proj, EXT_SECTION, "v1")
+  if has_v1 and s_v1 ~= "" then return ensure_proj_persist_id(proj) end
+  return "MEM_" .. tostring(proj)
 end
 
 local function serialize(d, guid)
   local parts = {
-    "6", -- Bumped serialization version to 6 for notes
+    "6",
     guid or "",
     tostring(d.phase or 1),
     (d.auto_tracking and "1" or "0"),
@@ -59,22 +137,7 @@ local function serialize(d, guid)
   }
   
   for _, sess in ipairs(d.sessions or {}) do
-    local encoded_note = ""
-    if sess.note and sess.note ~= "" then
-      -- Base64 encode the note
-      local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-      encoded_note = ((sess.note:gsub('.', function(x) 
-          local r,b='',x:byte()
-          for i=8,1,-1 do r=r..(b%2^i-b%2^(i-1)>0 and '1' or '0') end
-          return r;
-      end)..'0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
-          if (#x < 6) then return '' end
-          local c=0
-          for i=1,6 do c=c+(x:sub(i,i)=='1' and 2^(6-i) or 0) end
-          return b:sub(c+1,c+1)
-      end)..({ '', '==', '=' })[#sess.note%3+1])
-    end
-
+    local encoded_note = (sess.note and sess.note ~= "") and b64_encode(sess.note) or ""
     local s_parts = {
       string.format("%.0f", sess.start_time or 0),
       string.format("%.6f", sess.t[1] or 0),
@@ -91,13 +154,10 @@ local function serialize(d, guid)
   return table.concat(parts, "\t")
 end
 
-local function deserialize(s, current_guid)
+local function deserialize(s)
   if not s or s == "" then return nil end
-  
-  local parts = {}
-  for token in string.gmatch(s, "([^\t]+)") do
-    table.insert(parts, token)
-  end
+
+  local parts = split_tabs(s)
   
   local v = parts[1]
   if not v then return nil end
@@ -124,22 +184,7 @@ local function deserialize(s, current_guid)
           table.insert(s_parts, token)
         end
         if #s_parts >= 7 then
-          local note = ""
-          if (v == "6" or v == "5") and s_parts[8] and s_parts[8] ~= "" then
-            local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-            local data = s_parts[8]:gsub('[^'..b..'=]', '')
-            note = (data:gsub('.', function(x)
-                if (x == '=') then return '' end
-                local r,f='',(b:find(x)-1)
-                for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end
-                return r;
-            end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
-                if (#x ~= 8) then return '' end
-                local c=0
-                for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end
-                return string.char(c)
-            end))
-          end
+          local note = (s_parts[8] and s_parts[8] ~= "") and b64_decode(s_parts[8]) or ""
           table.insert(d.sessions, {
             start_time = tonumber(s_parts[1]) or 0,
             t = {
@@ -156,7 +201,7 @@ local function deserialize(s, current_guid)
       end
     end
   else
-    local guid, phase, autotrack, autosave, t1, t2, t3, t4, t5, t6 = string.match(s,
+    local _, guid, phase, autotrack, autosave, t1, t2, t3, t4, t5, t6 = string.match(s,
       "^(%d+)\t([^\t]*)\t(%d+)\t(%d)\t?(%d*)\t([%d%.]+)\t([%d%.]+)\t([%d%.]+)\t([%d%.]+)\t([%d%.]+)\t?([%d%.]*)")
     
     if phase then
@@ -204,30 +249,31 @@ local function add_new_session(d)
   return d.sessions[#d.sessions]
 end
 
-local function get_snapshot(proj)
+local function update_snapshot(proj, snap)
   local cur = reaper.GetCursorPositionEx(proj)
   local ts_s, ts_e = reaper.GetSet_LoopTimeRange2(proj, false, false, 0, 0, false)
   local mx, my = reaper.GetMousePosition()
-  return {
-    cur = cur,
-    ts_s = ts_s,
-    ts_e = ts_e,
-    si = reaper.CountSelectedMediaItems(proj),
-    st = reaper.CountSelectedTracks(proj),
-    mx = mx,
-    my = my,
-  }
-end
-
-local function snap_changed(a, b)
-  if not a or not b then return true end
-  return a.cur ~= b.cur
-      or a.ts_s ~= b.ts_s
-      or a.ts_e ~= b.ts_e
-      or a.si ~= b.si
-      or a.st ~= b.st
-      or a.mx ~= b.mx
-      or a.my ~= b.my
+  local si = reaper.CountSelectedMediaItems(proj)
+  local st = reaper.CountSelectedTracks(proj)
+  local changed = (not snap.init)
+      or snap.cur ~= cur
+      or snap.ts_s ~= ts_s
+      or snap.ts_e ~= ts_e
+      or snap.si ~= si
+      or snap.st ~= st
+      or snap.mx ~= mx
+      or snap.my ~= my
+  if changed then
+    snap.init = true
+    snap.cur = cur
+    snap.ts_s = ts_s
+    snap.ts_e = ts_e
+    snap.si = si
+    snap.st = st
+    snap.mx = mx
+    snap.my = my
+  end
+  return changed
 end
 
 local function is_project_valid(proj)
@@ -246,20 +292,19 @@ local function is_project_valid(proj)
 end
 
 local function load_proj_data(proj)
-  local guid = proj_guid(proj)
   local has_ext, s = reaper.GetProjExtState(proj, EXT_SECTION, EXT_KEY)
   
-  -- Backward compatibility check for v1 -> v2 transition
+  -- v1 fallback
   if not has_ext or s == "" then
     local has_ext_v1, s_v1 = reaper.GetProjExtState(proj, EXT_SECTION, "v1")
     if has_ext_v1 and s_v1 ~= "" then
-      local d = deserialize(s_v1, guid)
+      local d = deserialize(s_v1)
       if d then return d end
     end
     return nil
   end
   
-  return deserialize(s, guid)
+  return deserialize(s)
 end
 
 local function save_proj_data(proj, d, guid)
@@ -268,7 +313,7 @@ end
 
 local function serialize_live(guid, d, status)
   local parts = {
-    "3", -- Bumped live serialization version to 3 for notes
+    "3",
     guid or "",
     status or "",
     tostring(d.phase or 1),
@@ -278,21 +323,7 @@ local function serialize_live(guid, d, status)
   }
   
   for _, sess in ipairs(d.sessions or {}) do
-    local encoded_note = ""
-    if sess.note and sess.note ~= "" then
-      local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-      encoded_note = ((sess.note:gsub('.', function(x) 
-          local r,b='',x:byte()
-          for i=8,1,-1 do r=r..(b%2^i-b%2^(i-1)>0 and '1' or '0') end
-          return r;
-      end)..'0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
-          if (#x < 6) then return '' end
-          local c=0
-          for i=1,6 do c=c+(x:sub(i,i)=='1' and 2^(6-i) or 0) end
-          return b:sub(c+1,c+1)
-      end)..({ '', '==', '=' })[#sess.note%3+1])
-    end
-
+    local encoded_note = (sess.note and sess.note ~= "") and b64_encode(sess.note) or ""
     local s_parts = {
       string.format("%.0f", sess.start_time or 0),
       string.format("%.6f", sess.t[1] or 0),
@@ -310,23 +341,6 @@ local function serialize_live(guid, d, status)
 end
 
 local is_global_pause = false
-
-local function b64_decode(value)
-  if not value or value == "" then return "" end
-  local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  local data = tostring(value):gsub('[^'..b..'=]', '')
-  return (data:gsub('.', function(x)
-      if (x == '=') then return '' end
-      local r,f='',(b:find(x)-1)
-      for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end
-      return r;
-  end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
-      if (#x ~= 8) then return '' end
-      local c=0
-      for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end
-      return string.char(c)
-  end))
-end
 
 local function apply_cmd_to_session(sess, action, value)
   if action == "ACTIVATE" then
@@ -364,7 +378,6 @@ local function apply_cmd_to_session(sess, action, value)
         end
       end
     end
-    if not target then return false end
     target.note = b64_decode(encoded)
     sess.dirty = true
     return true
@@ -392,12 +405,31 @@ local function apply_cmd_to_session(sess, action, value)
   return false
 end
 
-local function read_cmd()
+local function read_cmds()
   local payload = reaper.GetExtState(EXT_SECTION, KEY_CMD)
   if not payload or payload == "" then return nil end
-  local id, key, action, value = payload:match("^(%d+)\t([^\t]*)\t([%w_]+)\t?(.*)$")
-  if not id then return nil end
-  return tonumber(id) or 0, key or "", action or "", value or ""
+  reaper.DeleteExtState(EXT_SECTION, KEY_CMD, false)
+  local cmds = {}
+  local pos = 1
+  local len = #payload
+  while pos <= len do
+    local nl = string.find(payload, "\n", pos, true)
+    local line
+    if nl then
+      line = string.sub(payload, pos, nl - 1)
+      pos = nl + 1
+    else
+      line = string.sub(payload, pos)
+      pos = len + 1
+    end
+    if line ~= "" then
+      local id, key, action, value = line:match("^(%d+)\t([^\t]*)\t([%w_]+)\t?(.*)$")
+      if id then
+        cmds[#cmds + 1] = { tonumber(id) or 0, key or "", action or "", value or "" }
+      end
+    end
+  end
+  return cmds
 end
 
 local daemon_token = (reaper.genGuid and reaper.genGuid("")) or string.format("DAEMON_%d", math.floor(now() * 1000000))
@@ -429,44 +461,51 @@ if lock_recent() or daemon_already_running() then
   return
 end
 
-write_lock(now())
+local t_boot = now()
+write_lock(t_boot)
+-- Sync heartbeat before first defer
+write_hb(t_boot)
 
 local Sessions = {}
 local Active = { proj = nil, key = "" }
 local last_cmd_id = tonumber(reaper.GetExtState(EXT_SECTION, KEY_CMD_ACK) or "") or 0
 
 local function get_or_create_session(proj)
-  local key = proj_persist_id(proj)
+  local key = proj_session_key(proj)
   local sess = Sessions[key]
-  if sess then return sess, key end
+  if sess then
+    if sess.proj == proj and is_project_valid(sess.proj) then
+      return sess, key
+    end
+    Sessions[key] = nil
+  end
   
   local data = load_proj_data(proj)
   local is_active = data ~= nil
 
-  -- Only start a new session if we just loaded existing data
   if data then
     local cur_sess = get_current_session(data)
     local sess_total = 0
     for i = 1, 6 do sess_total = sess_total + (cur_sess.t[i] or 0) end
-    -- If the current session has ANY recorded time, start a new one when opening the project
     if sess_total > 0 then
       add_new_session(data)
-      -- We must immediately save this to project state and force live serialization to update
-      save_proj_data(proj, data, proj_guid(proj))
+      save_proj_data(proj, data, ensure_proj_persist_id(proj))
     end
   end
 
   sess = {
+    proj = proj,
     data = data or { phase = 1, auto_tracking = true, autosave_min = 10, sessions = { { start_time = os.time(), t = {0, 0, 0, 0, 0, 0} } } },
     is_active = is_active,
     dirty = false,
-    status = "Idle",
+    live_dirty = true,
+    status = is_active and "Active" or "Inactive",
     last_tick = now(),
     last_activity = now(),
     next_activity_poll = 0,
     next_live_push = 0,
     last_persist_save = now(),
-    snap = nil,
+    snap = { init = false, cur = 0, ts_s = 0, ts_e = 0, si = 0, st = 0, mx = 0, my = 0 },
     was_rec = false,
   }
   Sessions[key] = sess
@@ -484,29 +523,30 @@ local function find_project_by_key(target_key)
   if not target_key or target_key == "" then return nil end
   local idx = 0
   while true do
-    local proj, fn = reaper.EnumProjects(idx, "")
+    local proj = reaper.EnumProjects(idx, "")
     if not proj then break end
-    local _, id = reaper.GetProjExtState(proj, EXT_SECTION, PROJ_ID_KEY)
-    if id == target_key then return proj end
+    if proj_session_key(proj) == target_key then return proj end
     idx = idx + 1
   end
   return nil
 end
 
 local function tick_active_project()
-  local proj, fn = reaper.EnumProjects(-1, "")
-  fn = fn or ""
+  local proj = reaper.EnumProjects(-1, "")
   if not proj then return end
 
-  local key = proj_persist_id(proj)
-  if key ~= Active.key then
+  local key = proj_session_key(proj)
+  local switched_tab = (key ~= Active.key)
+  if switched_tab then
     if is_project_valid(Active.proj) and Active.key ~= "" then
       local prev_sess = Sessions[Active.key]
-      if prev_sess and prev_sess.dirty then
-
+      if Active.proj == proj then
+        -- Clear old ephemeral key after opt-in
+        reaper.DeleteExtState(EXT_SECTION, KEY_LIVE_PREFIX .. Active.key, false)
+        Sessions[Active.key] = nil
+      elseif prev_sess and prev_sess.dirty then
         local _, old_id = reaper.GetProjExtState(Active.proj, EXT_SECTION, PROJ_ID_KEY)
         if old_id == Active.key then
-  
           persist_if_needed(Active.proj, Active.key, prev_sess, false)
         end
       end
@@ -517,39 +557,68 @@ local function tick_active_project()
 
   local sess = get_or_create_session(proj)
   local t = now()
+  if switched_tab then
+    sess.last_tick = t
+    sess.live_dirty = true
+  end
 
   if t >= (sess.next_cmd_poll or 0) then
-    local cmd_id, cmd_key, action, value = read_cmd()
-    if cmd_id and cmd_id > last_cmd_id then
-      if action == "PAUSE_GLOBAL" then
-        if tostring(value) == "TOGGLE" then
-          is_global_pause = not is_global_pause
-        else
-          is_global_pause = (tostring(value) == "1")
-        end
-      else
-        local target_key = (cmd_key ~= "" and cmd_key) or Active.key
-        local target_proj = (target_key == Active.key) and Active.proj or find_project_by_key(target_key)
-        if is_project_valid(target_proj) then
-          local target_sess = Sessions[target_key]
-          if not target_sess then
-            target_sess = get_or_create_session(target_proj)
+    local cmds = read_cmds()
+    if cmds then
+      local ack_updated = false
+      for i = 1, #cmds do
+        local c = cmds[i]
+        local cmd_id, cmd_key, action, value = c[1], c[2], c[3], c[4]
+        if cmd_id > last_cmd_id then
+          if action == "PAUSE_GLOBAL" then
+            if tostring(value) == "TOGGLE" then
+              is_global_pause = not is_global_pause
+            else
+              is_global_pause = (tostring(value) == "1")
+            end
+            sess.live_dirty = true
+          else
+            local target_key = (cmd_key ~= "" and cmd_key) or Active.key
+            local target_proj = (target_key == Active.key) and Active.proj or find_project_by_key(target_key)
+            if is_project_valid(target_proj) then
+              local target_sess = Sessions[target_key]
+              if not target_sess then
+                target_sess = get_or_create_session(target_proj)
+              end
+              if apply_cmd_to_session(target_sess, action, value) then
+                local persist_id = ensure_proj_persist_id(target_proj)
+                if target_key ~= persist_id then
+                  reaper.DeleteExtState(EXT_SECTION, KEY_LIVE_PREFIX .. target_key, false)
+                  Sessions[target_key] = nil
+                  Sessions[persist_id] = target_sess
+                  if target_proj == proj then
+                    Active.key = persist_id
+                    key = persist_id
+                    sess = target_sess
+                  end
+                end
+                persist_if_needed(target_proj, persist_id, target_sess, true)
+                target_sess.live_dirty = true
+                target_sess.next_live_push = 0
+              end
+            end
           end
-          if apply_cmd_to_session(target_sess, action, value) then
-            persist_if_needed(target_proj, proj_persist_id(target_proj), target_sess, true)
-          end
+          last_cmd_id = cmd_id
+          ack_updated = true
         end
       end
-      last_cmd_id = cmd_id
-      reaper.SetExtState(EXT_SECTION, KEY_CMD_ACK, tostring(last_cmd_id), false)
+      if ack_updated then
+        reaper.SetExtState(EXT_SECTION, KEY_CMD_ACK, tostring(last_cmd_id), false)
+      end
     end
     sess.next_cmd_poll = t + 0.1
   end
 
-  local t = now()
+  t = now()
   local dt = t - (sess.last_tick or t)
   sess.last_tick = t
-  if dt < 0 then dt = 0 end
+  -- Ignore sleep/stall jumps
+  if dt < 0 or dt > MAX_DT_SEC then dt = 0 end
 
   local ps = reaper.GetPlayStateEx(proj)
   local is_rec = (ps & 4) == 4
@@ -559,10 +628,8 @@ local function tick_active_project()
   if transport_running then
     sess.last_activity = t
   elseif t >= (sess.next_activity_poll or 0) then
-    local s = get_snapshot(proj)
-    if snap_changed(sess.snap, s) then
+    if update_snapshot(proj, sess.snap) then
       sess.last_activity = t
-      sess.snap = s
     end
     sess.next_activity_poll = t + ACTIVITY_POLL_SEC
   end
@@ -570,6 +637,7 @@ local function tick_active_project()
   if is_rec and (not sess.was_rec) and sess.data.auto_tracking and sess.data.phase ~= 2 then
     sess.data.phase = 2
     sess.dirty = true
+    sess.live_dirty = true
   end
   sess.was_rec = is_rec
 
@@ -593,31 +661,23 @@ local function tick_active_project()
   elseif transport_running then
     sess.status = "Running"
   elseif running then
-    sess.status = "Idle"
+    sess.status = "Active"
   else
     sess.status = "Paused"
+  end
+
+  if sess.status ~= prev_status then
+    sess.live_dirty = true
+    sess.next_live_push = 0
   end
 
   local autosave_sec = (sess.data.autosave_min or 0) * 60
   local time_to_autosave = autosave_sec > 0 and (t - (sess.last_persist_save or 0)) >= autosave_sec
 
-  if (prev_status == "Running" and sess.status ~= "Running") or time_to_autosave then
-    persist_if_needed(proj, proj_persist_id(proj), sess, false)
-  end
-
-  if (prev_status ~= "Inactive" and sess.status == "Inactive") then
-    persist_if_needed(proj, proj_persist_id(proj), sess, false)
-  elseif (prev_status == "Inactive" and sess.status ~= "Inactive") then
-    local cur_sess = get_current_session(sess.data)
-    local sess_total = 0
-    for i = 1, 6 do sess_total = sess_total + (cur_sess.t[i] or 0) end
-    if sess_total > 0 then
-      add_new_session(sess.data)
-      sess.dirty = true
-      save_proj_data(proj, sess.data, proj_guid(proj))
-      -- Force live serialization immediately so the UI sees the new session
-      sess.next_live_push = t
-    end
+  local was_counting = (prev_status == "Running" or prev_status == "Active")
+  local is_counting = (sess.status == "Running" or sess.status == "Active")
+  if (prev_status == "Running" and sess.status ~= "Running") or (was_counting and not is_counting) or time_to_autosave then
+    persist_if_needed(proj, key, sess, false)
   end
 
   if running and dt > 0 then
@@ -627,16 +687,21 @@ local function tick_active_project()
     local cur_sess = get_current_session(sess.data)
     cur_sess.t[idx] = (cur_sess.t[idx] or 0) + dt
     sess.dirty = true
+    sess.live_dirty = true
   end
 
-  if t >= (sess.next_live_push or 0) then
+  if sess.live_dirty and t >= (sess.next_live_push or 0) then
     reaper.SetExtState(EXT_SECTION, KEY_LIVE_PREFIX .. key, serialize_live(key, sess.data, sess.status), false)
+    sess.live_dirty = false
     sess.next_live_push = t + LIVE_POLL_SEC
   end
 end
 
 local function CleanUp()
   for key, sess in pairs(Sessions) do
+    if sess.dirty and is_project_valid(sess.proj) then
+      persist_if_needed(sess.proj, key, sess, false)
+    end
     reaper.DeleteExtState(EXT_SECTION, KEY_LIVE_PREFIX .. key, false)
   end
   local payload = reaper.GetExtState(EXT_SECTION, KEY_LOCK)
@@ -650,12 +715,28 @@ end
 reaper.atexit(CleanUp)
 
 local profiler = {
-  frames = 0,
   total_t = 0,
   last_report = now()
 }
 
 local last_hb_t = 0
+local next_gc_poll = 0
+
+local function gc_closed_sessions(t)
+  if t < next_gc_poll then return end
+  next_gc_poll = t + SESSION_GC_POLL_SEC
+  for key, sess in pairs(Sessions) do
+    if not is_project_valid(sess.proj) then
+      reaper.DeleteExtState(EXT_SECTION, KEY_LIVE_PREFIX .. key, false)
+      Sessions[key] = nil
+      if Active.key == key then
+        Active.proj = nil
+        Active.key = ""
+      end
+    end
+  end
+end
+
 local function Main()
   local t_start = now()
   
@@ -664,20 +745,17 @@ local function Main()
     write_lock(t_start)
     last_hb_t = t_start
   end
-  
+
+  gc_closed_sessions(t_start)
   tick_active_project()
   
   local t_end = now()
   profiler.total_t = profiler.total_t + (t_end - t_start)
-  profiler.frames = profiler.frames + 1
   
   if t_end - profiler.last_report >= 1.0 then
-    -- Calculate execution time per second (as percentage)
-    -- e.g., if total execution time was 0.005s over 1 real second, CPU is 0.5%
     local cpu_pct = (profiler.total_t / (t_end - profiler.last_report)) * 100
     reaper.SetExtState(EXT_SECTION, KEY_DAEMON_CPU, string.format("%.2f", cpu_pct), false)
     
-    profiler.frames = 0
     profiler.total_t = 0
     profiler.last_report = t_end
   end
