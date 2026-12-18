@@ -3,8 +3,7 @@
 // Floop Master Control - Phase Correlation Bar Module
 // @author Floop-s
 
-function mod_phase_init(slot_id, mem_start, mem_size) local(ptr) (
-  ptr = mem_start;
+function mod_phase_init(slot_id, mem_start, mem_size) (
   this.slot_id = slot_id;
   this.mem = mem_start;
   
@@ -31,7 +30,7 @@ function mod_phase_sample(l, r) (
   this.corr_acc_lr += ((l * r) - this.corr_acc_lr) * this.corr_coef;
 );
 
-function mod_phase_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, pc_x, pc_y, pc_w, pc_h, bar_w, bar_h, bar_x, bar_y, tw_m1, th_m1, tw_p1, th_p1, label_margin, ti, tx, c_val, cr, cg, cb, marker_x, cw, ch) (
+function mod_phase_gfx(x, y, w, h, scale) local(top_pad, bottom_pad, pc_x, pc_y, pc_w, pc_h, bar_w, bar_h, bar_x, bar_y, tw_m1, th_m1, tw_p1, th_p1, label_margin, ti, tx, denom, c_val, cr, cg, cb, marker_x, cw, ch) (
   // Background
   gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=1;
   gfx_rect(x, y, w, h);
@@ -41,7 +40,6 @@ function mod_phase_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, pc
   gfx_line(x, y, x, y+h);
   gfx_line(x+w, y, x+w, y+h);
   
-  title_h = 0;
   top_pad = max(4, floor(6 * scale));
   bottom_pad = max(4, floor(6 * scale));
 
@@ -108,4 +106,15 @@ function mod_phase_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, pc
   gfx_y = bar_y - ch - floor(4 * scale);
   gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.6; 
   gfx_drawstr(#corr_val);
+);
+
+function mod_phase_publish(dst) (
+  gmem[dst+0] = this.corr_acc_ll;
+  gmem[dst+1] = this.corr_acc_rr;
+  gmem[dst+2] = this.corr_acc_lr;
+);
+function mod_phase_load(src) (
+  this.corr_acc_ll = gmem[src+0];
+  this.corr_acc_rr = gmem[src+1];
+  this.corr_acc_lr = gmem[src+2];
 );

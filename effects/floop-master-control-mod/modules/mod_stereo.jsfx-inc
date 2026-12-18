@@ -14,7 +14,7 @@ function mod_stereo_init(slot_id, mem_start, mem_size) local(ptr) (
   this.last_draw_offset = 0;
   
   this.gonio_decay = 0.95;
-  this.gonio_img = 10 + slot_id; // Unique image ID per slot (11-17)
+  this.gonio_img = 10 + slot_id;
   this.gonio_img_w = 0;
   this.gonio_img_h = 0;
   
@@ -34,10 +34,10 @@ function mod_stereo_reset() (
 function mod_stereo_sample(l, r) (
   this.buf_l[this.buf_offset] = l;
   this.buf_r[this.buf_offset] = r;
-  this.buf_offset = (this.buf_offset + 1) & 8191; // 8192 is a power of 2
+  this.buf_offset = (this.buf_offset + 1) & 8191;
 );
 
-function mod_stereo_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, gonio_x, gonio_y, gonio_w, gonio_h, gcx, gcy, gscale, g_sz, first_point, i, idx, s_l, s_r, gx, gy, xx, yy) (
+function mod_stereo_gfx(x, y, w, h, scale) local(top_pad, bottom_pad, gonio_x, gonio_y, gonio_w, gonio_h, gcx, gcy, gscale, g_sz, draw_n, first_point, i, idx, s_l, s_r, gx, gy, xx, yy) (
   // Background
   gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=1;
   gfx_rect(x, y, w, h);
@@ -47,7 +47,6 @@ function mod_stereo_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, g
   gfx_line(x, y, x, y+h);
   gfx_line(x+w, y, x+w, y+h);
   
-  title_h = 0;
   top_pad = max(4, floor(6 * scale));
   bottom_pad = max(4, floor(6 * scale));
 
@@ -83,9 +82,7 @@ function mod_stereo_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, g
 
   gfx_r=0.35; gfx_g=0.90; gfx_b=0.55; gfx_a=0.90;
   
-  // Calculate how many samples to draw
   draw_n = (this.buf_offset - this.last_draw_offset) & 8191;
-  draw_n > 8192 ? draw_n = 8192; // Safely cap
   
   first_point = 1;
   idx = this.last_draw_offset;
@@ -116,4 +113,27 @@ function mod_stereo_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, g
   gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.10;
   gfx_line(gonio_x + gonio_w/2, gonio_y, gonio_x + gonio_w/2, gonio_y + gonio_h);
   gfx_line(gonio_x, gonio_y + gonio_h/2, gonio_x + gonio_w, gonio_y + gonio_h/2);
+);
+
+function mod_stereo_publish(dst, force) local(n, idx) (
+  force ? this.pub_off = this.buf_offset;
+  n = (this.buf_offset - this.pub_off) & 8191; idx = this.pub_off;
+  loop(n,
+    gmem[dst+16+idx] = this.buf_l[idx];
+    gmem[dst+16+8192+idx] = this.buf_r[idx];
+    idx = (idx + 1) & 8191;
+  );
+  this.pub_off = this.buf_offset;
+  gmem[dst+0] = this.buf_offset;
+);
+
+function mod_stereo_load(src) local(n, idx, rem) (
+  rem = gmem[src+0];
+  n = (rem - this.buf_offset) & 8191; idx = this.buf_offset;
+  loop(n,
+    this.buf_l[idx] = gmem[src+16+idx];
+    this.buf_r[idx] = gmem[src+16+8192+idx];
+    idx = (idx + 1) & 8191;
+  );
+  this.buf_offset = rem;
 );

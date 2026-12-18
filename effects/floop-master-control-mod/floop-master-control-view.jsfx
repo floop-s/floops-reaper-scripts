@@ -1,0 +1,470 @@
+desc:Floop Master Control View
+// @noindex
+// @version 1.0.0
+// @author Floop-s
+// @license GPL-3.0
+// @about
+//   Horizontal second-screen viewer for Floop Master Control (Modular).
+options:no_meter gmem=FloopMasterControl
+
+import modules/mod_meter.jsfx-inc
+import modules/mod_phase.jsfx-inc
+import modules/mod_vumeter.jsfx-inc
+import modules/mod_spectrum.jsfx-inc
+import modules/mod_correlometer.jsfx-inc
+import modules/mod_stereo.jsfx-inc
+import modules/mod_oscilloscope.jsfx-inc
+import modules/mod_spectrogram.jsfx-inc
+import modules/mod_monitor.jsfx-inc
+
+@init
+ext_noinit = 1.0;
+strcpy(#font_ui, "Arial");
+
+// Theme palette
+c_bg_r = 0.10; c_bg_g = 0.10; c_bg_b = 0.12;
+c_header_r = 0.18; c_header_g = 0.18; c_header_b = 0.20;
+c_slot_r = 0.14; c_slot_g = 0.14; c_slot_b = 0.16;
+c_slot_edge_r = 0.22; c_slot_edge_g = 0.22; c_slot_edge_b = 0.25;
+c_panel_r = 0.12; c_panel_g = 0.12; c_panel_b = 0.14;
+c_panel_edge_r = 0.20; c_panel_edge_g = 0.20; c_panel_edge_b = 0.23;
+
+// Viewer-local module instances (non-overlapping memory pools)
+v1_m8.mem = 100000 + 1*2000; v2_m8.mem = 100000 + 2*2000; v3_m8.mem = 100000 + 3*2000;
+v4_m8.mem = 100000 + 4*2000; v5_m8.mem = 100000 + 5*2000; v6_m8.mem = 100000 + 6*2000;
+v7_m8.mem = 100000 + 7*2000; v8_m8.mem = 100000 + 8*2000; v9_m8.mem = 100000 + 9*2000;
+
+v1_m2.mod_spectrum_init(1, 200000 + 1*65536, 65536);
+v2_m2.mod_spectrum_init(2, 200000 + 2*65536, 65536);
+v3_m2.mod_spectrum_init(3, 200000 + 3*65536, 65536);
+v4_m2.mod_spectrum_init(4, 200000 + 4*65536, 65536);
+v5_m2.mod_spectrum_init(5, 200000 + 5*65536, 65536);
+v6_m2.mod_spectrum_init(6, 200000 + 6*65536, 65536);
+v7_m2.mod_spectrum_init(7, 200000 + 7*65536, 65536);
+v8_m2.mod_spectrum_init(8, 200000 + 8*65536, 65536);
+v9_m2.mod_spectrum_init(9, 200000 + 9*65536, 65536);
+
+v1_m4.mod_correlometer_init(1, 1000000 + 1*65536, 60000);
+v2_m4.mod_correlometer_init(2, 1000000 + 2*65536, 60000);
+v3_m4.mod_correlometer_init(3, 1000000 + 3*65536, 60000);
+v4_m4.mod_correlometer_init(4, 1000000 + 4*65536, 60000);
+v5_m4.mod_correlometer_init(5, 1000000 + 5*65536, 60000);
+v6_m4.mod_correlometer_init(6, 1000000 + 6*65536, 60000);
+v7_m4.mod_correlometer_init(7, 1000000 + 7*65536, 60000);
+v8_m4.mod_correlometer_init(8, 1000000 + 8*65536, 60000);
+v9_m4.mod_correlometer_init(9, 1000000 + 9*65536, 60000);
+
+v1_m5.mod_stereo_init(1, 1700000 + 1*20000, 16384);
+v2_m5.mod_stereo_init(2, 1700000 + 2*20000, 16384);
+v3_m5.mod_stereo_init(3, 1700000 + 3*20000, 16384);
+v4_m5.mod_stereo_init(4, 1700000 + 4*20000, 16384);
+v5_m5.mod_stereo_init(5, 1700000 + 5*20000, 16384);
+v6_m5.mod_stereo_init(6, 1700000 + 6*20000, 16384);
+v7_m5.mod_stereo_init(7, 1700000 + 7*20000, 16384);
+v8_m5.mod_stereo_init(8, 1700000 + 8*20000, 16384);
+v9_m5.mod_stereo_init(9, 1700000 + 9*20000, 16384);
+
+v1_m6.mod_oscilloscope_init(1, 2000000 + 1*40000, 32768);
+v2_m6.mod_oscilloscope_init(2, 2000000 + 2*40000, 32768);
+v3_m6.mod_oscilloscope_init(3, 2000000 + 3*40000, 32768);
+v4_m6.mod_oscilloscope_init(4, 2000000 + 4*40000, 32768);
+v5_m6.mod_oscilloscope_init(5, 2000000 + 5*40000, 32768);
+v6_m6.mod_oscilloscope_init(6, 2000000 + 6*40000, 32768);
+v7_m6.mod_oscilloscope_init(7, 2000000 + 7*40000, 32768);
+v8_m6.mod_oscilloscope_init(8, 2000000 + 8*40000, 32768);
+v9_m6.mod_oscilloscope_init(9, 2000000 + 9*40000, 32768);
+
+v1_m9.mod_spectrogram_init(1, 2500000 + 1*65536, 60000);
+v2_m9.mod_spectrogram_init(2, 2500000 + 2*65536, 60000);
+v3_m9.mod_spectrogram_init(3, 2500000 + 3*65536, 60000);
+v4_m9.mod_spectrogram_init(4, 2500000 + 4*65536, 60000);
+v5_m9.mod_spectrogram_init(5, 2500000 + 5*65536, 60000);
+v6_m9.mod_spectrogram_init(6, 2500000 + 6*65536, 60000);
+v7_m9.mod_spectrogram_init(7, 2500000 + 7*65536, 60000);
+v8_m9.mod_spectrogram_init(8, 2500000 + 8*65536, 60000);
+v9_m9.mod_spectrogram_init(9, 2500000 + 9*65536, 60000);
+
+v1_m7.mod_monitor_init(1, 3200000 + 1*1000, 1000);
+v2_m7.mod_monitor_init(2, 3200000 + 2*1000, 1000);
+v3_m7.mod_monitor_init(3, 3200000 + 3*1000, 1000);
+v4_m7.mod_monitor_init(4, 3200000 + 4*1000, 1000);
+v5_m7.mod_monitor_init(5, 3200000 + 5*1000, 1000);
+v6_m7.mod_monitor_init(6, 3200000 + 6*1000, 1000);
+v7_m7.mod_monitor_init(7, 3200000 + 7*1000, 1000);
+v8_m7.mod_monitor_init(8, 3200000 + 8*1000, 1000);
+v9_m7.mod_monitor_init(9, 3200000 + 9*1000, 1000);
+
+// Sync state tracking
+v_last_slot_t = 1000;
+memset(v_last_slot_t, -1, 16);
+last_linked_id = -1;
+last_link_key = -1;
+
+function view_reset_slot_sync(idx) (
+  idx == 1 ? (v1_m2.pub_seen = -1; v1_m4.pub_seen = -1; v1_m6.pub_seen = -1; v1_m9.loaded = 0;) :
+  idx == 2 ? (v2_m2.pub_seen = -1; v2_m4.pub_seen = -1; v2_m6.pub_seen = -1; v2_m9.loaded = 0;) :
+  idx == 3 ? (v3_m2.pub_seen = -1; v3_m4.pub_seen = -1; v3_m6.pub_seen = -1; v3_m9.loaded = 0;) :
+  idx == 4 ? (v4_m2.pub_seen = -1; v4_m4.pub_seen = -1; v4_m6.pub_seen = -1; v4_m9.loaded = 0;) :
+  idx == 5 ? (v5_m2.pub_seen = -1; v5_m4.pub_seen = -1; v5_m6.pub_seen = -1; v5_m9.loaded = 0;) :
+  idx == 6 ? (v6_m2.pub_seen = -1; v6_m4.pub_seen = -1; v6_m6.pub_seen = -1; v6_m9.loaded = 0;) :
+  idx == 7 ? (v7_m2.pub_seen = -1; v7_m4.pub_seen = -1; v7_m6.pub_seen = -1; v7_m9.loaded = 0;) :
+  idx == 8 ? (v8_m2.pub_seen = -1; v8_m4.pub_seen = -1; v8_m6.pub_seen = -1; v8_m9.loaded = 0;) :
+  idx == 9 ? (v9_m2.pub_seen = -1; v9_m4.pub_seen = -1; v9_m6.pub_seen = -1; v9_m9.loaded = 0;);
+);
+
+function view_reset_all_sync() (
+  view_reset_slot_sync(1); view_reset_slot_sync(2); view_reset_slot_sync(3);
+  view_reset_slot_sync(4); view_reset_slot_sync(5); view_reset_slot_sync(6);
+  view_reset_slot_sync(7); view_reset_slot_sync(8); view_reset_slot_sync(9);
+  memset(v_last_slot_t, -1, 16);
+);
+
+function mod_name(t) (
+  t == 1 ? strcpy(#mn, "- TP & LUFS METER") :
+  t == 2 ? strcpy(#mn, "- SPECTRUM ANALYZER") :
+  t == 3 ? strcpy(#mn, "- PHASE CORRELATION") :
+  t == 4 ? strcpy(#mn, "- MULTI-BAND PHASE") :
+  t == 5 ? strcpy(#mn, "- STEREO ANALYZER") :
+  t == 6 ? strcpy(#mn, "- OSCILLOSCOPE") :
+  t == 7 ? strcpy(#mn, "- MONITOR CONTROL") :
+  t == 8 ? strcpy(#mn, "- VU METER") :
+  t == 9 ? strcpy(#mn, "- SPECTROGRAM") :
+  strcpy(#mn, "(Empty)");
+  #mn;
+);
+
+@sample
+
+@gfx 1200 700
+// Master discovery & gmem link
+now = time_precise();
+live_n = 0; linked_id = 0; one_id = 0; one_key = 0;
+id = 1;
+loop(8,
+  z = id * 524288;
+  (gmem[z] == 7461 && now - gmem[z + 14] < 0.5) ? (
+    live_n += 1; one_id = id; one_key = gmem[z + 17];
+    (link_key != 0 && gmem[z + 17] == link_key && linked_id == 0) ? (linked_id = id;);
+  );
+  id += 1;
+);
+(link_key == 0 && live_n == 1) ? (link_key = one_key; linked_id = one_id;);
+linked_id ? gmem[linked_id * 524288 + 18] = now;
+(linked_id != last_linked_id || link_key != last_link_key) ? (
+  view_reset_all_sync();
+  last_linked_id = linked_id;
+  last_link_key = link_key;
+);
+
+click = (mouse_cap & 1) && !last_cap;
+last_cap = mouse_cap & 1;
+
+// Grid layout & minimum canvas bounds
+active_n = 0;
+linked_id ? (
+  k = 1;
+  loop(9,
+    gmem[linked_id * 524288 + 4 + k] > 0 ? active_n += 1;
+    k += 1;
+  );
+);
+use_auto = grid_auto && linked_id && active_n > 0;
+use_auto ? (
+  active_n == 1 ? (grid_cols = 1; grid_rows = 1;) :
+  active_n == 2 ? (grid_cols = 2; grid_rows = 1;) :
+  active_n == 3 ? (grid_cols = 3; grid_rows = 1;) :
+  active_n == 4 ? (grid_cols = 2; grid_rows = 2;) :
+  active_n <= 6 ? (grid_cols = 3; grid_rows = 2;) :
+                  (grid_cols = 3; grid_rows = 3;);
+) : (
+  grid_cols = 3; grid_rows = 3;
+);
+
+scale_retina = max(gfx_ext_retina, 1.0);
+min_cell_w = floor(300 * scale_retina);
+min_cell_h = floor(190 * scale_retina);
+min_w = grid_cols * min_cell_w + floor((16 + (grid_cols - 1) * 6) * scale_retina);
+min_h = floor((26 + 16 + (grid_rows - 1) * 6) * scale_retina) + grid_rows * min_cell_h;
+ui_w = max(min_w, gfx_w);
+ui_h = max(min_h, gfx_h);
+
+scale = min(ui_w / 1200, ui_h / 700) * scale_retina;
+scale = min(max(scale, 0.6), 2.0);
+f_sz_norm = max(13, floor(13 * scale));
+f_sz_title = max(15, floor(16 * scale));
+
+gfx_r=c_bg_r; gfx_g=c_bg_g; gfx_b=c_bg_b; gfx_a=1;
+gfx_rect(0, 0, ui_w, ui_h);
+
+header_h = max(20, floor(26 * scale));
+mrg = floor(8 * scale);
+gap = floor(6 * scale);
+
+// Render grid cells
+cell_w = floor((ui_w - 2*mrg - (grid_cols - 1)*gap) / grid_cols);
+cell_h = floor((ui_h - header_h - 2*mrg - (grid_rows - 1)*gap) / grid_rows);
+slot_h = max(20, floor(f_sz_norm * 1.9));
+vis_idx = 0;
+n = 1;
+loop(9,
+  slot_t = linked_id ? gmem[linked_id * 524288 + 4 + n] : 0;
+  slot_t != v_last_slot_t[n] ? (
+    view_reset_slot_sync(n);
+    v_last_slot_t[n] = slot_t;
+  );
+  (!use_auto || slot_t > 0) ? (
+    cell_idx = use_auto ? vis_idx : (n - 1);
+    cx = mrg + (cell_idx % grid_cols) * (cell_w + gap);
+    cy = header_h + mrg + floor(cell_idx / grid_cols) * (cell_h + gap);
+    gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=1;
+    gfx_rect(cx, cy + slot_h, cell_w, cell_h - slot_h);
+    gfx_r=c_panel_edge_r; gfx_g=c_panel_edge_g; gfx_b=c_panel_edge_b; gfx_a=1;
+    gfx_rect(cx, cy + slot_h, cell_w, cell_h - slot_h, 0);
+    gfx_r=c_slot_r; gfx_g=c_slot_g; gfx_b=c_slot_b; gfx_a=1;
+    gfx_rect(cx, cy, cell_w, slot_h);
+    gfx_r=c_slot_edge_r; gfx_g=c_slot_edge_g; gfx_b=c_slot_edge_b; gfx_a=1;
+    gfx_rect(cx, cy, cell_w, slot_h, 0);
+    gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.70;
+    gfx_setfont(1, #font_ui, f_sz_norm);
+    sprintf(#slot_txt, "SLOT %d %s", n, mod_name(slot_t));
+    gfx_measurestr(#slot_txt, tw, th);
+    gfx_x = cx + floor(8*scale); gfx_y = cy + (slot_h - th) / 2;
+    gfx_drawstr(#slot_txt);
+    (slot_t == 1 || slot_t == 2 || slot_t == 3 || slot_t == 4 || slot_t == 5 || slot_t == 6 || slot_t == 7 || slot_t == 8 || slot_t == 9) ? (
+      body_x = cx; body_y = cy + slot_h; body_w = cell_w; body_h = cell_h - slot_h;
+      cscale = min(max(min(body_w/240, body_h/160) * scale_retina, 0.45), 2.0);
+      scale_font = min(max(min(body_w/380, body_h/170) * scale_retina, 0.45), 2.0);
+      compact_mode = body_w < 300;
+      f_sz_small = max(11, floor(11 * scale_font));
+      f_sz_norm = max(13, floor(13 * scale_font));
+      f_sz_title = max(15, floor(16 * scale_font));
+      compact_mode ? (
+        scale_font >= 0.55 ? (
+          f_sz_meter = max(18, floor(20 * scale_font));
+          f_sz_norm = max(15, floor(15 * scale_font));
+          f_sz_small = max(13, floor(13 * scale_font));
+        ) : (
+          f_sz_meter = max(10, floor(11 * (scale_font / 0.45)));
+        );
+      ) : (
+        f_sz_meter = max(12, floor(16 * scale_font));
+      );
+      ui_click_l = 0; ui_click_r = 0;
+      zl = linked_id * 524288 + n * 32768;
+      // Read-only mouse guard (hover crosshair enabled on Spectrum only)
+      sv_mx = mouse_x; sv_my = mouse_y; sv_mc = mouse_cap;
+      ui_readonly = 1;
+      (slot_t != 2 || menu_open) ? (mouse_x = mouse_y = -100000;);
+      mouse_cap = 0; mouse_wheel = 0; last_mouse_cap = 0; ui_click_l = ui_click_r = 0;
+    slot_t == 8 ? (
+      n == 1 ? (v1_m8.mod_vumeter_load(zl); v1_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m8.mod_vumeter_load(zl); v2_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m8.mod_vumeter_load(zl); v3_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m8.mod_vumeter_load(zl); v4_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m8.mod_vumeter_load(zl); v5_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m8.mod_vumeter_load(zl); v6_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m8.mod_vumeter_load(zl); v7_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m8.mod_vumeter_load(zl); v8_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m8.mod_vumeter_load(zl); v9_m8.mod_vumeter_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 1 ? (
+      n == 1 ? (v1_m1.mod_meter_load(zl); v1_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m1.mod_meter_load(zl); v2_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m1.mod_meter_load(zl); v3_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m1.mod_meter_load(zl); v4_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m1.mod_meter_load(zl); v5_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m1.mod_meter_load(zl); v6_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m1.mod_meter_load(zl); v7_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m1.mod_meter_load(zl); v8_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m1.mod_meter_load(zl); v9_m1.mod_meter_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 2 ? (
+      n == 1 ? (v1_m2.mod_spectrum_load(zl); v1_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m2.mod_spectrum_load(zl); v2_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m2.mod_spectrum_load(zl); v3_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m2.mod_spectrum_load(zl); v4_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m2.mod_spectrum_load(zl); v5_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m2.mod_spectrum_load(zl); v6_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m2.mod_spectrum_load(zl); v7_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m2.mod_spectrum_load(zl); v8_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m2.mod_spectrum_load(zl); v9_m2.mod_spectrum_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 4 ? (
+      n == 1 ? (v1_m4.mod_correlometer_load(zl); v1_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m4.mod_correlometer_load(zl); v2_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m4.mod_correlometer_load(zl); v3_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m4.mod_correlometer_load(zl); v4_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m4.mod_correlometer_load(zl); v5_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m4.mod_correlometer_load(zl); v6_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m4.mod_correlometer_load(zl); v7_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m4.mod_correlometer_load(zl); v8_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m4.mod_correlometer_load(zl); v9_m4.mod_correlometer_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 5 ? (
+      n == 1 ? (v1_m5.mod_stereo_load(zl); v1_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m5.mod_stereo_load(zl); v2_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m5.mod_stereo_load(zl); v3_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m5.mod_stereo_load(zl); v4_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m5.mod_stereo_load(zl); v5_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m5.mod_stereo_load(zl); v6_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m5.mod_stereo_load(zl); v7_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m5.mod_stereo_load(zl); v8_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m5.mod_stereo_load(zl); v9_m5.mod_stereo_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 6 ? (
+      n == 1 ? (v1_m6.mod_oscilloscope_load(zl); v1_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m6.mod_oscilloscope_load(zl); v2_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m6.mod_oscilloscope_load(zl); v3_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m6.mod_oscilloscope_load(zl); v4_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m6.mod_oscilloscope_load(zl); v5_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m6.mod_oscilloscope_load(zl); v6_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m6.mod_oscilloscope_load(zl); v7_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m6.mod_oscilloscope_load(zl); v8_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m6.mod_oscilloscope_load(zl); v9_m6.mod_oscilloscope_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 9 ? (
+      n == 1 ? (v1_m9.mod_spectrogram_load(zl); v1_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m9.mod_spectrogram_load(zl); v2_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m9.mod_spectrogram_load(zl); v3_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m9.mod_spectrogram_load(zl); v4_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m9.mod_spectrogram_load(zl); v5_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m9.mod_spectrogram_load(zl); v6_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m9.mod_spectrogram_load(zl); v7_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m9.mod_spectrogram_load(zl); v8_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m9.mod_spectrogram_load(zl); v9_m9.mod_spectrogram_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : slot_t == 7 ? (
+      n == 1 ? (v1_m7.mod_monitor_load(zl); v1_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m7.mod_monitor_load(zl); v2_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m7.mod_monitor_load(zl); v3_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m7.mod_monitor_load(zl); v4_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m7.mod_monitor_load(zl); v5_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m7.mod_monitor_load(zl); v6_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m7.mod_monitor_load(zl); v7_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m7.mod_monitor_load(zl); v8_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m7.mod_monitor_load(zl); v9_m7.mod_monitor_gfx(body_x, body_y, body_w, body_h, cscale););
+    ) : (
+      n == 1 ? (v1_m3.mod_phase_load(zl); v1_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 2 ? (v2_m3.mod_phase_load(zl); v2_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 3 ? (v3_m3.mod_phase_load(zl); v3_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 4 ? (v4_m3.mod_phase_load(zl); v4_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 5 ? (v5_m3.mod_phase_load(zl); v5_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 6 ? (v6_m3.mod_phase_load(zl); v6_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 7 ? (v7_m3.mod_phase_load(zl); v7_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 8 ? (v8_m3.mod_phase_load(zl); v8_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+      n == 9 ? (v9_m3.mod_phase_load(zl); v9_m3.mod_phase_gfx(body_x, body_y, body_w, body_h, cscale););
+    );
+      mouse_x = sv_mx; mouse_y = sv_my; mouse_cap = sv_mc; ui_readonly = 0;
+      f_sz_norm = max(13, floor(13 * scale));
+      f_sz_title = max(15, floor(16 * scale));
+      gfx_setfont(1, #font_ui, f_sz_norm);
+    );
+    use_auto ? vis_idx += 1;
+  );
+  n += 1;
+);
+
+!linked_id ? (
+  gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.6;
+  gfx_setfont(1, #font_ui, f_sz_title);
+  link_key == 0 ? strcpy(#nl_txt, "Not linked") : strcpy(#nl_txt, "Master not found");
+  gfx_measurestr(#nl_txt, tw, th);
+  gfx_x = (gfx_w - tw) / 2; gfx_y = header_h + (gfx_h - header_h - th) / 2;
+  gfx_drawstr(#nl_txt);
+);
+
+// Title bar
+gfx_r=c_header_r; gfx_g=c_header_g; gfx_b=c_header_b; gfx_a=1;
+gfx_rect(0, 0, ui_w, header_h);
+gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.92;
+gfx_setfont(1, #font_ui, f_sz_title);
+gfx_measurestr("Floop Master Control View", tw, th);
+gfx_x = (ui_w - tw)/2; gfx_y = (header_h - th)/2;
+gfx_drawstr("Floop Master Control View");
+
+// Master ID selector
+gfx_setfont(1, #font_ui, f_sz_norm);
+linked_id ? sprintf(#lk_lbl, "ID %d v", linked_id) : strcpy(#lk_lbl, "No Master v");
+gfx_measurestr(#lk_lbl, lw, lh);
+lx = mrg; ly = (header_h - lh) / 2;
+lbl_hov = mouse_x >= lx && mouse_x < lx + lw && mouse_y >= 0 && mouse_y < header_h;
+gfx_r=1; gfx_g=1; gfx_b=1; gfx_a = lbl_hov ? 0.95 : 0.5;
+gfx_x = lx; gfx_y = ly;
+gfx_drawstr(#lk_lbl);
+
+lbl_hov && click ? (
+  menu_open ? (
+    menu_open = 0; menu_ignore_click = 0;
+  ) : (
+    menu_open = 1; menu_ignore_click = 1;
+    menu_ax = lx; menu_ay = header_h;
+  );
+  click = 0;
+);
+
+// Grid mode toggle
+gfx_setfont(1, #font_ui, f_sz_norm);
+grid_auto ? strcpy(#gr_lbl, "GRID: AUTO") : strcpy(#gr_lbl, "GRID: 3x3");
+gfx_measurestr(#gr_lbl, gw, gh);
+gx = ui_w - mrg - gw; gy = (header_h - gh) / 2;
+gr_hov = !menu_open && mouse_x >= gx && mouse_x < gx + gw && mouse_y >= 0 && mouse_y < header_h;
+gfx_r=1; gfx_g=1; gfx_b=1; gfx_a = gr_hov ? 0.95 : grid_auto ? 0.80 : 0.5;
+gfx_x = gx; gfx_y = gy;
+gfx_drawstr(#gr_lbl);
+gr_hov && click ? (
+  grid_auto = 1 - grid_auto;
+  click = 0;
+);
+
+// Master ID dropdown
+menu_open ? (
+  menu_ignore_click && !(mouse_cap&1) ? menu_ignore_click = 0;
+  click_trig = click && !menu_ignore_click;
+  item_h = max(max(16, floor(20 * scale)), floor(f_sz_norm * 1.55));
+  menu_w = max(210, floor(240 * scale));
+  menu_h = item_h * max(live_n, 1);
+  mx = min(max(menu_ax, 0), max(ui_w - menu_w, 0));
+  my = min(max(menu_ay, 0), max(ui_h - menu_h, 0));
+
+  gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=0.98;
+  gfx_rect(mx, my, menu_w, menu_h);
+  gfx_r=c_panel_edge_r; gfx_g=c_panel_edge_g; gfx_b=c_panel_edge_b; gfx_a=1;
+  gfx_rect(mx, my, menu_w, menu_h, 0);
+
+  in_menu = mouse_x >= mx && mouse_x < mx + menu_w && mouse_y >= my && mouse_y < my + menu_h;
+  picked = 0;
+  row = 0; id = 1;
+  loop(8,
+    z = id * 524288;
+    (gmem[z] == 7461 && now - gmem[z + 14] < 0.5) ? (
+      iy = my + row * item_h;
+      hov = mouse_x >= mx && mouse_x < mx + menu_w && mouse_y >= iy && mouse_y < iy + item_h;
+      gfx_r=c_bg_r; gfx_g=c_bg_g; gfx_b=c_bg_b; gfx_a=1;
+      (hov || id == linked_id) ? (gfx_r=c_slot_edge_r; gfx_g=c_slot_edge_g; gfx_b=c_slot_edge_b;);
+      gfx_rect(mx+1, iy+1, menu_w-2, item_h-2);
+
+      sprintf(#mi, "Master ID %d", id);
+      gfx_r=0.92; gfx_g=0.92; gfx_b=0.92; gfx_a = id == linked_id ? 1 : 0.85;
+      gfx_setfont(1, #font_ui, f_sz_norm);
+      gfx_measurestr(#mi, tw, th);
+      gfx_x = mx + floor(8*scale); gfx_y = iy + (item_h - th) * 0.5;
+      gfx_drawstr(#mi);
+      id == linked_id ? (
+        gfx_measurestr("*", tw, th);
+        gfx_x = mx + menu_w - tw - floor(10*scale); gfx_y = iy + (item_h - th) * 0.5;
+        gfx_drawstr("*");
+      );
+
+      hov && click_trig ? (picked = 1; link_key = gmem[z + 17];);
+      row += 1;
+    );
+    id += 1;
+  );
+  live_n == 0 ? (
+    gfx_r=0.92; gfx_g=0.92; gfx_b=0.92; gfx_a=0.5;
+    gfx_setfont(1, #font_ui, f_sz_norm);
+    gfx_measurestr("No Master found", tw, th);
+    gfx_x = mx + floor(8*scale); gfx_y = my + (item_h - th) * 0.5;
+    gfx_drawstr("No Master found");
+  );
+
+  (picked || (click_trig && !in_menu)) ? menu_open = 0;
+  click = 0;
+);
+
+@serialize
+file_var(0, link_key);
+file_avail(0) != 0 ? file_var(0, grid_auto);

@@ -13,7 +13,7 @@ function mod_correlometer_init(slot_id, mem_start, mem_size) local(ptr, i) (
   this.fft_step_size = this.fft_size / this.fft_overlap_factor;
   this.fft_bins = this.fft_size / 2;
   
-  // Align pointer to prevent FFT buffers from crossing 65536 element boundaries
+  // Align FFT buffers to avoid crossing 65536-element boundaries
   this.ptr_rem = ptr % (this.fft_size * 2);
   this.ptr_rem > 0 ? ptr += (this.fft_size * 2) - this.ptr_rem;
   
@@ -24,7 +24,7 @@ function mod_correlometer_init(slot_id, mem_start, mem_size) local(ptr, i) (
   this.yy_spec_buf = ptr; ptr += this.fft_bins;
   this.win_buf = ptr; ptr += this.fft_size;
   
-  this.fft_ring_size = 8192; // Power of 2 for bitwise masking
+  this.fft_ring_size = 8192;
   this.fft_ring_mask = this.fft_ring_size - 1;
   this.fft_ring_buf_l = ptr; ptr += this.fft_ring_size;
   this.fft_ring_buf_r = ptr; ptr += this.fft_ring_size;
@@ -33,9 +33,6 @@ function mod_correlometer_init(slot_id, mem_start, mem_size) local(ptr, i) (
   this.fft_proc_end = 0;
   this.fft_filled = 0;
   
-  this.inv_log10 = 1/log(10);
-  this.inv_log2 = 1/log(2);
-  this.log_1000 = log(1000);
   this.corr_gate_p = pow(10, -90 * 0.1);
   
   this.win_sum = 0;
@@ -54,7 +51,7 @@ function mod_correlometer_init(slot_id, mem_start, mem_size) local(ptr, i) (
   memset(this.fft_buf, 0, this.fft_size * 2);
   memset(this.fft_buf_s, 0, this.fft_size * 2);
   
-  this.smoothing_oct = 1; // 1/12 default
+  this.smoothing_oct = 1;
   this.oct_smooth = 0;
 );
 
@@ -68,7 +65,7 @@ function mod_correlometer_reset() (
   this.fft_filled = 0;
 );
 
-function mod_correlometer_block(smoothing) local(mask, delta, r_ptr, si, sw, m, s, s_m_re, s_m_im, s_s_re, s_s_im, s_l_re, s_l_im, s_r_re, s_r_im, s_nom, s_denom, s_corr_val, win_norm, win_norm2, p, xx, yy, xy, a, b) (
+function mod_correlometer_block(smoothing) local(mask, delta, r_ptr, si, sw, m, s, s_l_re, s_l_im, s_r_re, s_r_im, win_norm, win_norm2, p, xx, yy, xy, a, b) (
   this.smoothing_oct = smoothing < 0.5 ? 0 : smoothing < 1.5 ? 1 : 2;
   
   this.fft_filled >= this.fft_size ? (
@@ -126,6 +123,7 @@ function mod_correlometer_block(smoothing) local(mask, delta, r_ptr, si, sw, m, 
         this.yy_spec_buf[si] = this.yy_spec_buf[si] * a + yy * b;
         si += 1;
       );
+      this.pub_dirty = 1;
     );
   );
 );
@@ -137,7 +135,7 @@ function mod_correlometer_sample(l, r) (
   this.fft_filled < this.fft_ring_size ? this.fft_filled += 1;
 );
 
-function mod_correlometer_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, pc_x, pc_y, pc_w, pc_h, f_min, f_max, lf_min, lf_max, lf_den, f, fx, disp_oct, target_oct, mb_x, mb_y, mb_w, mb_h, cy, corr_disp_bins, i, t, lf, f_lo, f_hi, k0, k1, c_sum, c_n, k, c_val, cx, cw, y_target, p_sum, p_avg, wv, xy_sum, xx_sum, yy_sum, denom, w_gate) (
+function mod_correlometer_gfx(x, y, w, h, scale) local(top_pad, bottom_pad, pc_x, pc_y, pc_w, pc_h, f_min, f_max, lf_min, lf_max, lf_den, f, fx, disp_oct, target_oct, mb_x, mb_y, mb_w, mb_h, cy, corr_disp_bins, i, t, lf, f_lo, f_hi, k0, k1, c_n, k, c_val, cx, cw, y_target, p_avg, xy_sum, xx_sum, yy_sum, denom, w_gate) (
   // Background
   gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=1;
   gfx_rect(x, y, w, h);
@@ -151,15 +149,12 @@ function mod_correlometer_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_
   target_oct = pow(2, disp_oct * 0.5);
   this.oct_smooth = (this.oct_smooth == 0) ? target_oct : (this.oct_smooth * 0.9 + target_oct * 0.1);
 
-  title_h = 0;
   top_pad = max(4, floor(6 * scale));
   bottom_pad = max(4, floor(6 * scale));
   pc_x = x + floor(10*scale);
   pc_y = y + top_pad;
   pc_w = w - floor(20*scale);
   pc_h = h - top_pad - bottom_pad;
-  
-  // Title removed to save space
 
   mb_x = pc_x;
   mb_y = pc_y;
@@ -233,7 +228,38 @@ function mod_correlometer_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_
     ) : (
        gfx_rect(cx, cy, cw, y_target - cy);
     );
-    
+
     i += 1;
+  );
+);
+
+function mod_correlometer_publish(dst, force) local(i, b) (
+  gmem[dst+0] = this.smoothing_oct;
+  (this.pub_dirty || force) ? (
+    b = this.fft_bins;
+    i = 0;
+    loop(b,
+      gmem[dst+16+i] = this.corr_spec_buf[i];
+      gmem[dst+16+b+i] = this.mag_spec_buf[i];
+      gmem[dst+16+2*b+i] = this.yy_spec_buf[i];
+      i += 1;
+    );
+    gmem[dst+8] += 1;
+    this.pub_dirty = 0;
+  );
+);
+
+function mod_correlometer_load(src) local(i, b) (
+  this.smoothing_oct = gmem[src+0];
+  gmem[src+8] != this.pub_seen ? (
+    b = this.fft_bins;
+    i = 0;
+    loop(b,
+      this.corr_spec_buf[i] = gmem[src+16+i];
+      this.mag_spec_buf[i] = gmem[src+16+b+i];
+      this.yy_spec_buf[i] = gmem[src+16+2*b+i];
+      i += 1;
+    );
+    this.pub_seen = gmem[src+8];
   );
 );

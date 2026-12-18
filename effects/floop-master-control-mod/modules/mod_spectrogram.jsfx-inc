@@ -9,11 +9,11 @@ function mod_spectrogram_init(slot_id, mem_start, mem_size) local(ptr, i) (
   this.mem = mem_start;
   
   this.fft_size = 4096;
-  this.fft_overlap_factor = 8; // Increased from 4 to 8 for 2x faster visual update rate
+  this.fft_overlap_factor = 8;
   this.fft_step_size = this.fft_size / this.fft_overlap_factor;
   this.fft_bins = this.fft_size / 2;
   
-  // Align pointer to prevent FFT buffers from crossing 65536 element boundaries
+  // Align FFT buffer to avoid crossing 65536-element boundaries
   this.ptr_rem = ptr % (this.fft_size * 2);
   this.ptr_rem > 0 ? ptr += (this.fft_size * 2) - this.ptr_rem;
   
@@ -21,9 +21,10 @@ function mod_spectrogram_init(slot_id, mem_start, mem_size) local(ptr, i) (
   this.spec_buf = ptr; ptr += this.fft_bins;
   this.win_buf = ptr; ptr += this.fft_size;
   
-  this.fft_ring_size = 8192; // Power of 2 for bitwise masking
+  this.fft_ring_size = 8192;
   this.fft_ring_mask = this.fft_ring_size - 1;
   this.fft_ring_buf_m = ptr; ptr += this.fft_ring_size;
+  this.fft_ring_buf_s = ptr; ptr += this.fft_ring_size;
   
   this.fft_ring_wr = 0;
   this.fft_ring_rd = 0;
@@ -39,12 +40,14 @@ function mod_spectrogram_init(slot_id, mem_start, mem_size) local(ptr, i) (
     this.win_sum += this.win_buf[i];
     i += 1;
   );
+  this.mag_scale = 2 / max(0.000000000001, this.win_sum);
   
   memset(this.spec_buf, 0, this.fft_bins);
   memset(this.fft_ring_buf_m, 0, this.fft_ring_size);
+  memset(this.fft_ring_buf_s, 0, this.fft_ring_size);
   memset(this.fft_buf, 0, this.fft_size * 2);
   
-  this.spec_img = 20 + slot_id; // Unique image buffer ID
+  this.spec_img = 20 + slot_id;
   this.spec_img_tmp = 40 + slot_id;
   this.img_w = 0;
   this.img_h = 0;
@@ -65,8 +68,8 @@ function mod_spectrogram_block(speed) (
 );
 
 function mod_spectrogram_sample(l, r) (
-  // Store mono sum for spectrogram
   this.fft_ring_buf_m[this.fft_ring_wr] = (l + r) * 0.5;
+  this.fft_ring_buf_s[this.fft_ring_wr] = (l - r) * 0.5;
   this.fft_ring_wr = (this.fft_ring_wr + 1) & this.fft_ring_mask;
 );
 
@@ -74,27 +77,27 @@ function mod_spectrogram_color_map(val) (
   val < 0 ? val = 0;
   val > 1 ? val = 1;
   
-  // Inferno-style gradient, starting from c_panel background
+  // Inferno-style gradient from panel background
   val < 0.25 ? (
-    this.cr = c_panel_r + (val * 4) * (0.3 - c_panel_r); // c_panel_r to 0.3
-    this.cg = c_panel_g + (val * 4) * (0.0 - c_panel_g); // c_panel_g to 0
-    this.cb = c_panel_b + (val * 4) * (0.5 - c_panel_b); // c_panel_b to 0.5
+    this.cr = c_panel_r + (val * 4) * (0.3 - c_panel_r);
+    this.cg = c_panel_g + (val * 4) * (0.0 - c_panel_g);
+    this.cb = c_panel_b + (val * 4) * (0.5 - c_panel_b);
   ) : val < 0.5 ? (
-    this.cr = 0.3 + (val - 0.25) * 4 * 0.5; // 0.3 to 0.8 (red/magenta)
+    this.cr = 0.3 + (val - 0.25) * 4 * 0.5;
     this.cg = 0;
-    this.cb = 0.5 - (val - 0.25) * 4 * 0.3; // 0.5 to 0.2
+    this.cb = 0.5 - (val - 0.25) * 4 * 0.3;
   ) : val < 0.75 ? (
-    this.cr = 0.8 + (val - 0.5) * 4 * 0.2; // 0.8 to 1.0 (orange/yellow)
-    this.cg = (val - 0.5) * 4 * 0.8; // 0 to 0.8
-    this.cb = 0.2 - (val - 0.5) * 4 * 0.2; // 0.2 to 0
+    this.cr = 0.8 + (val - 0.5) * 4 * 0.2;
+    this.cg = (val - 0.5) * 4 * 0.8;
+    this.cb = 0.2 - (val - 0.5) * 4 * 0.2;
   ) : (
     this.cr = 1.0;
-    this.cg = 0.8 + (val - 0.75) * 4 * 0.2; // 0.8 to 1.0 (white/yellow)
-    this.cb = (val - 0.75) * 4 * 1.0; // 0 to 1.0
+    this.cg = 0.8 + (val - 0.75) * 4 * 0.2;
+    this.cb = (val - 0.75) * 4 * 1.0;
   );
 );
 
-function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_samp, s_re, s_im, s_mag, title_h, top_pad, bottom_pad, spec_x, spec_y, spec_w, spec_h, f_min, f_max, lf_min, lf_max, lf_den, f, y_coord, db, norm_val, f_lo, f_hi, k0, k1, mag_sum, mag_n, k, mag_val, i, t, lf, new_frames, draw_w, w1, w2, frame_budget, pos, frac, mag0, mag1) (
+function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_samp, s_samp, s_re, s_im, conj_idx, conj_re, conj_im, s_mag, top_pad, bottom_pad, spec_x, spec_y, spec_w, spec_h, f_min, f_max, lf_min, lf_max, lf_den, f, y_coord, db, norm_val, k0, k1, mag_val, i, t, lf, new_frames, draw_w, w1, w2, frame_budget, pos, frac, mag0, mag1, hover, old_w, old_h, old_col, fs_lbl, label_pad, label_h, max_by_h, desired, min_gap, last_y, kept, f_tick, y_tick, tx, ty, tw, th) (
   // Background
   gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=1;
   gfx_rect(x, y, w, h);
@@ -104,7 +107,6 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
   gfx_line(x, y, x, y+h);
   gfx_line(x+w, y, x+w, y+h);
   
-  title_h = 0;
   top_pad = max(4, floor(6 * scale));
   bottom_pad = max(4, floor(6 * scale));
   spec_x = x + floor(10*scale);
@@ -124,7 +126,7 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
     mouse_wheel = 0;
   );
 
-  // Init/Resize Offscreen Buffer
+  // Offscreen ring buffer resize
   (this.img_w != floor(spec_w) || this.img_h != floor(spec_h)) ? (
     old_w = this.img_w;
     old_h = this.img_h;
@@ -156,7 +158,7 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
     this.col_x = 0;
   );
 
-  // Process FFT Queue
+  // FFT processing
   avail = (this.fft_ring_wr - this.fft_ring_rd + this.fft_ring_size) & this.fft_ring_mask;
   avail > this.fft_size ? (
      this.fft_ring_rd = (this.fft_ring_wr - this.fft_size) & this.fft_ring_mask;
@@ -176,9 +178,10 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
      loop(this.fft_size,
         sw = this.win_buf[si];
         m_samp = this.fft_ring_buf_m[r_ptr];
+        s_samp = this.fft_ring_buf_s[r_ptr];
         
         this.fft_buf[si*2] = m_samp * sw;
-        this.fft_buf[si*2+1] = 0;
+        this.fft_buf[si*2+1] = s_samp * sw;
         
         r_ptr = (r_ptr + 1) & this.fft_ring_mask;
         si += 1;
@@ -186,19 +189,25 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
      
      fft(this.fft_buf, this.fft_size);
      fft_permute(this.fft_buf, this.fft_size);
-     this.fft_buf[1] = 0;
      
-     si = 0;
-     loop(this.fft_bins,
+     // Pack M + j*S in one complex FFT: |Z[k]|^2 + |Z[N-k]|^2 = 2*(|M[k]|^2 + |S[k]|^2)
+     s_re = this.fft_buf[0];
+     s_im = this.fft_buf[1];
+     this.spec_buf[0] = sqrt(s_re * s_re + s_im * s_im) * this.mag_scale;
+
+     si = 1;
+     loop(this.fft_bins - 1,
         s_re = this.fft_buf[si * 2];
         s_im = this.fft_buf[si * 2 + 1];
-        s_mag = sqrt(s_re * s_re + s_im * s_im) * (2 / max(0.000000000001, this.win_sum));
+        conj_idx = (this.fft_size - si) * 2;
+        conj_re = this.fft_buf[conj_idx];
+        conj_im = this.fft_buf[conj_idx + 1];
+        s_mag = sqrt(0.5 * (s_re * s_re + s_im * s_im + conj_re * conj_re + conj_im * conj_im)) * this.mag_scale;
         
         this.spec_buf[si] = s_mag;
         si += 1;
      );
      
-     // IMMEDIATELY DRAW THIS FRAME TO OFFSCREEN BUFFER TO PREVENT FRAME DROPS
      gfx_dest = this.spec_img;
      
      f_min = 20; f_max = srate * 0.5;
@@ -242,20 +251,15 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
      new_frames += 1;
   );
 
-  // Render Offscreen Buffer to Screen
-  gfx_dest = -1; // Back to main screen
+  // Blit scrolling ring buffer
+  gfx_dest = -1;
   gfx_a = 1;
-  
-  // We draw the image in two halves to create the scrolling effect
-  // Right half of buffer goes to left side of screen
   gfx_x = spec_x; gfx_y = spec_y;
   gfx_blit(this.spec_img, 1, 0, this.col_x, 0, this.img_w - this.col_x, this.img_h);
-  
-  // Left half of buffer goes to right side of screen
   gfx_x = spec_x + (this.img_w - this.col_x); gfx_y = spec_y;
   gfx_blit(this.spec_img, 1, 0, 0, 0, this.col_x, this.img_h);
 
-  // Draw Frequency Grid overlay
+  // Frequency grid
   gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.1;
   f_min = 20; f_max = srate * 0.5;
   lf_min = log(f_min); lf_max = log(f_max); lf_den = lf_max - lf_min;
@@ -317,4 +321,32 @@ function mod_spectrogram_gfx(x, y, w, h, scale) local(avail, r_ptr, si, sw, m_sa
                     f_tick = 0;
   );
 
+);
+
+function mod_spectrogram_publish(dst, force) local(n, idx) (
+  force ? this.pub_off = this.fft_ring_wr;
+  n = (this.fft_ring_wr - this.pub_off) & this.fft_ring_mask; idx = this.pub_off;
+  loop(n,
+    gmem[dst+16+idx] = this.fft_ring_buf_m[idx];
+    gmem[dst+16+8192+idx] = this.fft_ring_buf_s[idx];
+    idx = (idx + 1) & this.fft_ring_mask;
+  );
+  this.pub_off = this.fft_ring_wr;
+  gmem[dst+0] = this.fft_ring_wr; gmem[dst+1] = this.speed;
+);
+
+function mod_spectrogram_load(src) local(n, idx, rem) (
+  rem = gmem[src+0];
+  this.speed = max(1, gmem[src+1]);
+  !this.loaded ? (
+    this.fft_ring_wr = rem; this.fft_ring_rd = rem; this.loaded = 1;
+  ) : (
+    n = (rem - this.fft_ring_wr) & this.fft_ring_mask; idx = this.fft_ring_wr;
+    loop(n,
+      this.fft_ring_buf_m[idx] = gmem[src+16+idx];
+      this.fft_ring_buf_s[idx] = gmem[src+16+8192+idx];
+      idx = (idx + 1) & this.fft_ring_mask;
+    );
+    this.fft_ring_wr = rem;
+  );
 );

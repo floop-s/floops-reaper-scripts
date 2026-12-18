@@ -15,7 +15,6 @@ function mod_meter_init(slot_id, mem_start, mem_size) local(ptr) (
   this.slot_id = slot_id;
   this.mem = mem_start;
   
-  this.tp_h = ptr; ptr += 32;
   this.tp_s1 = ptr; ptr += 32;
   this.tp_s2 = ptr; ptr += 32;
   this.tp_s3 = ptr; ptr += 32;
@@ -26,7 +25,6 @@ function mod_meter_init(slot_id, mem_start, mem_size) local(ptr) (
   this.lufs_hist_cnt = ptr; ptr += 1000;
   this.lufs_hist_p = ptr; ptr += 1000;
   
-  // Clear buffers
   memset(this.tp_hist_l, 0, 32);
   memset(this.tp_hist_r, 0, 32);
   memset(this.lufs_st_buf, 0, 64);
@@ -37,10 +35,10 @@ function mod_meter_init(slot_id, mem_start, mem_size) local(ptr) (
   this.tp_block_peak = 0;
   this.tp_meter = 0;
   this.tp_max_peak = 0;
-  
+  this.lufs_bar_db = -33;
+
   this.sinc_sz = 32;
   
-  // Constants
   this.inv_log10 = 1/log(10);
   this.gate_abs_p = pow(10, (-70 + 0.691) * 0.1);
   this.denorm = 10^-24;
@@ -73,19 +71,22 @@ function mod_meter_clear_history() (
 );
 
 function mod_meter_reset() (
-  this.k_hp_d1_l = 0; this.k_hp_d2_l = 0;
-  this.k_hp_d1_r = 0; this.k_hp_d2_r = 0;
-  this.k_sh_d1_l = 0; this.k_sh_d2_l = 0;
-  this.k_sh_d1_r = 0; this.k_sh_d2_r = 0;
-  
   memset(this.tp_hist_l, 0, this.sinc_sz);
   memset(this.tp_hist_r, 0, this.sinc_sz);
   this.tp_block_peak = 0;
   
-  this.k_hp_x1_l = this.k_hp_x2_l = this.k_hp_y1_l = this.k_hp_y2_l = 0;
-  this.k_hp_x1_r = this.k_hp_x2_r = this.k_hp_y1_r = this.k_hp_y2_r = 0;
-  this.k_sh_x1_l = this.k_sh_x2_l = this.k_sh_y1_l = this.k_sh_y2_l = 0;
-  this.k_sh_x1_r = this.k_sh_x2_r = this.k_sh_y1_r = this.k_sh_y2_r = 0;
+  this.k_hp_x1_l = this.k_hp_x2_l = 0;
+  this.k_hp_x1_r = this.k_hp_x2_r = 0;
+  this.k_sh_x1_l = this.k_sh_x2_l = 0;
+  this.k_sh_x1_r = this.k_sh_x2_r = 0;
+
+  // Reset 3 s short-term window on seek
+  memset(this.lufs_st_buf, 0, 64);
+  this.lufs_st_idx = 0;
+  this.lufs_st_filled = 0;
+  this.lufs_st_sum = 0;
+  this.lufs_st_acc = 0;
+  this.lufs_st_n = 0;
 );
 
 function mod_meter_block(tp_limit_mode, lufs_s_limit_db) (
@@ -94,14 +95,26 @@ function mod_meter_block(tp_limit_mode, lufs_s_limit_db) (
     tp_limit_mode == 0 ? -1 :
     tp_limit_mode == 1 ? -0.3 : 0;
   
-  this.tp_rel = pow(0.99995, samplesblock);
+  // Fixed -20 dB/s release independent of sample rate
+  this.tp_rel = pow(10, -samplesblock / srate);
   this.tp_meter *= this.tp_rel;
   this.tp_block_peak > this.tp_meter ? this.tp_meter = this.tp_block_peak;
   this.tp_block_peak = 0;
-  
+
+  // LUFS-S bar decay (20 LU/s) across seek gaps
+  (play_state & 1) ? (
+    this.lufs_st_filled > 0 ? (
+      this.lufs_bar_db = max(-33, this.lufs_s_db);
+    ) : (
+      this.lufs_bar_db = max(-33, this.lufs_bar_db - 20 * samplesblock / srate);
+    );
+  ) : (
+    this.lufs_bar_db = -33;
+  );
+
   this.lufs_srate != srate ? (
     this.lufs_srate = srate;
-    // LUFS Coefficients (ITU-R BS.1770-4)
+    // K-weighting coefficients (ITU-R BS.1770-4)
     this.db = 3.999843853973347;
     this.f0 = 1681.974450955533;
     this.Q = 0.7071752369554196;
@@ -132,54 +145,29 @@ function mod_meter_block(tp_limit_mode, lufs_s_limit_db) (
   );
 );
 
-function mod_meter_sample(l, r) local(tp_sum_l, tp_sum_r, tp_i, idx, tp_max_l, tp_max_r, tp_center_idx) (
-  // TRUE PEAK (Circular Buffer)
+function mod_meter_sample(l, r) local(tp_i, idx, tp_max_l, tp_max_r, tp_center_idx, s1l, s1r, s2l, s2r, s3l, s3r, hl, hr, c) (
+  // 4x oversampled True Peak (single-pass 32-tap sinc)
   this.tp_hist_l[this.tp_idx] = l;
   this.tp_hist_r[this.tp_idx] = r;
 
-  // Center sample (no interpolation, 16 samples ago)
   tp_center_idx = (this.tp_idx - 16) & 31;
   tp_max_l = abs(this.tp_hist_l[tp_center_idx]);
   tp_max_r = abs(this.tp_hist_r[tp_center_idx]);
 
-  // Phase 1 (0.25 offset)
-  tp_sum_l = 0; tp_sum_r = 0;
+  s1l = 0; s1r = 0; s2l = 0; s2r = 0; s3l = 0; s3r = 0;
   tp_i = 0;
   idx = this.tp_idx;
   loop(this.sinc_sz,
-      tp_sum_l += this.tp_hist_l[idx] * this.tp_s1[tp_i];
-      tp_sum_r += this.tp_hist_r[idx] * this.tp_s1[tp_i];
-      idx = (idx - 1) & 31;
-      tp_i += 1;
+    hl = this.tp_hist_l[idx];
+    hr = this.tp_hist_r[idx];
+    c = this.tp_s1[tp_i]; s1l += hl * c; s1r += hr * c;
+    c = this.tp_s2[tp_i]; s2l += hl * c; s2r += hr * c;
+    c = this.tp_s3[tp_i]; s3l += hl * c; s3r += hr * c;
+    idx = (idx - 1) & 31;
+    tp_i += 1;
   );
-  tp_max_l = max(tp_max_l, abs(tp_sum_l));
-  tp_max_r = max(tp_max_r, abs(tp_sum_r));
-
-  // Phase 2 (0.50 offset)
-  tp_sum_l = 0; tp_sum_r = 0;
-  tp_i = 0;
-  idx = this.tp_idx;
-  loop(this.sinc_sz,
-      tp_sum_l += this.tp_hist_l[idx] * this.tp_s2[tp_i];
-      tp_sum_r += this.tp_hist_r[idx] * this.tp_s2[tp_i];
-      idx = (idx - 1) & 31;
-      tp_i += 1;
-  );
-  tp_max_l = max(tp_max_l, abs(tp_sum_l));
-  tp_max_r = max(tp_max_r, abs(tp_sum_r));
-
-  // Phase 3 (0.75 offset)
-  tp_sum_l = 0; tp_sum_r = 0;
-  tp_i = 0;
-  idx = this.tp_idx;
-  loop(this.sinc_sz,
-      tp_sum_l += this.tp_hist_l[idx] * this.tp_s3[tp_i];
-      tp_sum_r += this.tp_hist_r[idx] * this.tp_s3[tp_i];
-      idx = (idx - 1) & 31;
-      tp_i += 1;
-  );
-  tp_max_l = max(tp_max_l, abs(tp_sum_l));
-  tp_max_r = max(tp_max_r, abs(tp_sum_r));
+  tp_max_l = max(tp_max_l, max(abs(s1l), max(abs(s2l), abs(s3l))));
+  tp_max_r = max(tp_max_r, max(abs(s1r), max(abs(s2r), abs(s3r))));
 
   this.tp_block_peak = max(this.tp_block_peak, max(tp_max_l, tp_max_r));
   this.tp_max_peak = max(this.tp_max_peak, this.tp_block_peak);
@@ -208,8 +196,6 @@ function mod_meter_sample(l, r) local(tp_sum_l, tp_sum_r, tp_i, idx, tp_max_l, t
   this.r_k = this.k_y;
 
   this.lufs_ms = (this.l_k*this.l_k + this.r_k*this.r_k);
-  this.lufs_sum += this.lufs_ms;
-  this.lufs_n += 1;
 
   this.lufs_st_acc += this.lufs_ms;
   this.lufs_st_n += 1;
@@ -273,7 +259,7 @@ function mod_meter_sample(l, r) local(tp_sum_l, tp_sum_r, tp_i, idx, tp_max_l, t
   );
 );
 
-function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db, tp_limit, tp_overs, lufs_min_db, lufs_max_db, lufs_valid, lufs_read_db, lufs_val_db, lufs_limit, lufs_overs, meter_bar_h, title_h, meter_w, bar_y, tx, tp_norm, tp_fill, tp_lim_norm, tp_lim_x, tp_warn_norm, tp_warn_w, tp_crit_w, w_g, w_y, w_r, lufs_norm, lufs_fill, lufs_lim_norm, lufs_lim_x, lufs_warn_norm, lufs_warn_w, lufs_crit_w, f_sz_title, f_sz_val, inner_y, inner_h, tp_bar_y, lufs_bar_y, pad_x, min_gap, f_sz_val_base, f_sz_lim, f_sz_lim_base, gap_y, th_val, lim_w0, lim_h0, bottom_pad, top_pad, content_top, content_bottom, content_h, min_gap_base, f_ratio, bar_h_cap, bar_h_max, fit_iter, fit_ok, min_font, lufs_text_y) (
+function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db, tp_limit, lufs_min_db, lufs_max_db, lufs_valid, lufs_val_db, meter_bar_h, meter_w, bar_y, tx, tp_norm, tp_fill, tp_lim_norm, tp_warn_norm, tp_warn_w, tp_crit_w, w_g, w_y, w_r, lufs_norm, lufs_fill, lufs_lim_norm, lufs_warn_norm, lufs_warn_w, lufs_crit_w, f_sz_val, inner_y, inner_h, tp_bar_y, lufs_bar_y, pad_x, min_gap, f_sz_val_base, f_sz_lim, f_sz_lim_base, gap_y, th_val, lim_w0, lim_h0, bottom_pad, top_pad, content_top, content_bottom, content_h, min_gap_base, f_ratio, bar_h_cap, bar_h_max, fit_iter, fit_ok, min_font, lufs_text_y, is_playing, th, tp_pref_w, tp_sp_w, tp_suf_w, tp_num_max_w1, tp_num_max_w2, tp_num_box_w, tp_num_w, tp_total_w, tp_x0, tp_max_db_val, max_val_w, max_val_h, max_x, max_y, hover_max, tp_compact, f_sz_row, row_gap, row_iter, lufs_pref_w, lufs_sp_w, lufs_num_max_w1, lufs_num_max_w2, lufs_num_max_w3, lufs_num_box_w, lufs_num_w, lufs_w, lufs_x, lufs_y, lufs_compact, int_w, int_h, int_x, int_y, hover_lufs, lim_w, lim_h) (
   // Background
   gfx_r=c_panel_r; gfx_g=c_panel_g; gfx_b=c_panel_b; gfx_a=1;
   gfx_rect(x, y, w, h);
@@ -283,7 +269,6 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   gfx_line(x, y, x, y+h);
   gfx_line(x+w, y, x+w, y+h);
   
-  title_h = 0;
   top_pad = max(4, floor(6 * scale));
   bottom_pad = max(2, floor(4 * scale));
   inner_y = y + top_pad;
@@ -293,7 +278,6 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   meter_w = w - pad_x * 2;
   bar_h_max = floor(18 * scale) + 2;
   meter_bar_h = max(10, min(floor(inner_h * 0.10), bar_h_max));
-  f_sz_title = f_sz_norm;
   f_sz_val_base = max(f_sz_norm, f_sz_meter);
   f_sz_lim_base = max(f_sz_norm, floor(12 * scale));
   f_sz_val = f_sz_val_base;
@@ -302,8 +286,6 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   gap_y = max(2, floor(2 * scale));
   min_gap_base = max(10, floor(14 * scale));
   min_gap = min_gap_base;
-  
-  // Title removed to save space
   
   is_playing = (play_state&1);
   
@@ -372,20 +354,51 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   w_r = tp_fill - tp_crit_w;
   w_r > 0 ? ( gfx_r=0.75; gfx_g=0.10; gfx_b=0.10; gfx_a=1; gfx_rect(x + pad_x + tp_crit_w, bar_y, w_r, meter_bar_h); );
 
-  // TP Values
-  gfx_setfont(1, #font_ui, f_sz_val);
-  gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.8;
+  // True Peak readout
+  row_gap = max(4, floor(6 * scale));
+  tp_max_db_val = 20*log(this.tp_max_peak + 0.0000000001) * this.inv_log10;
+  this.tp_max_peak == 0 ? tp_max_db_val = -144.0;
+  is_playing ? sprintf(#tpnum, "%+.1f", tp_db) : strcpy(#tpnum, "-inf");
+
+  f_sz_row = f_sz_val;
+  tp_compact = 0;
+  gfx_setfont(1, #font_ui, f_sz_row);
   gfx_measurestr("TP:", tp_pref_w, th);
   gfx_measurestr(" ", tp_sp_w, th);
   gfx_measurestr(" dB", tp_suf_w, th);
   gfx_measurestr("-60.0", tp_num_max_w1, th);
   gfx_measurestr(" -inf", tp_num_max_w2, th);
   tp_num_box_w = max(tp_num_max_w1, tp_num_max_w2);
-  
-  is_playing ? sprintf(#tpnum, "%+.1f", tp_db) : strcpy(#tpnum, "-inf");
+  tp_max_db_val <= -100 ? sprintf(#max_val_str, "MAX: -inf dB") : sprintf(#max_val_str, "MAX: %+.1f dB", tp_max_db_val);
+  gfx_measurestr(#max_val_str, max_val_w, max_val_h);
+  tp_total_w = tp_pref_w + tp_sp_w + tp_num_box_w + tp_suf_w;
+
+  (max_val_w + row_gap + tp_total_w > meter_w) ? (
+    tp_compact = 1;
+    tp_suf_w = 0;
+    tp_max_db_val <= -100 ? sprintf(#max_val_str, "MAX: -inf") : sprintf(#max_val_str, "MAX: %+.1f", tp_max_db_val);
+    row_iter = 0;
+    while (row_iter < 6) (
+      gfx_setfont(1, #font_ui, f_sz_row);
+      gfx_measurestr("TP:", tp_pref_w, th);
+      gfx_measurestr(" ", tp_sp_w, th);
+      gfx_measurestr("-60.0", tp_num_max_w1, th);
+      gfx_measurestr(" -inf", tp_num_max_w2, th);
+      tp_num_box_w = max(tp_num_max_w1, tp_num_max_w2);
+      gfx_measurestr(#max_val_str, max_val_w, max_val_h);
+      tp_total_w = tp_pref_w + tp_sp_w + tp_num_box_w;
+      (max_val_w + row_gap + tp_total_w <= meter_w || f_sz_row <= min_font) ? (
+        row_iter = 6;
+      ) : (
+        f_sz_row = max(min_font, floor(f_sz_row * 0.88));
+        row_iter += 1;
+      );
+    );
+  );
+
   gfx_measurestr(#tpnum, tp_num_w, th);
-  
-  tp_x0 = x + w - pad_x - (tp_pref_w + tp_sp_w + tp_num_box_w + tp_suf_w);
+  gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.8;
+  tp_x0 = x + w - pad_x - tp_total_w;
   gfx_y = bar_y - th - gap_y;
   
   gfx_x = tp_x0;
@@ -397,13 +410,11 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   gfx_x = tp_x0 + tp_pref_w + tp_sp_w + (tp_num_box_w - tp_num_w);
   gfx_drawstr(#tpnum);
   
-  gfx_x = tp_x0 + tp_pref_w + tp_sp_w + tp_num_box_w;
-  gfx_drawstr(" dB");
+  !tp_compact ? (
+    gfx_x = tp_x0 + tp_pref_w + tp_sp_w + tp_num_box_w;
+    gfx_drawstr(" dB");
+  );
   
-  tp_max_db_val = 20*log(this.tp_max_peak + 0.0000000001) * this.inv_log10;
-  this.tp_max_peak == 0 ? tp_max_db_val = -144.0;
-  tp_max_db_val <= -100 ? sprintf(#max_val_str, "MAX: -inf dB") : sprintf(#max_val_str, "MAX: %+.1f dB", tp_max_db_val);
-  gfx_measurestr(#max_val_str, max_val_w, max_val_h);
   max_x = x + pad_x; max_y = gfx_y;
   
   hover_max = mouse_x >= max_x && mouse_x <= max_x + max_val_w && mouse_y >= max_y && mouse_y <= max_y + max_val_h;
@@ -421,23 +432,22 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   // LUFS Bar
   lufs_min_db = -36; lufs_max_db = 6;
   lufs_valid = (this.lufs_st_filled > 0) && is_playing;
-  lufs_read_db = lufs_valid ? this.lufs_s_db : lufs_min_db;
-  lufs_val_db = max(lufs_min_db, min(lufs_max_db, lufs_read_db));
+  lufs_val_db = max(lufs_min_db, min(lufs_max_db, this.lufs_bar_db));
   
   bar_y = lufs_bar_y;
   gfx_r=0.1; gfx_g=0.1; gfx_b=0.1; gfx_a=1;
   gfx_rect(x + pad_x, bar_y, meter_w, meter_bar_h);
   
   lufs_norm = max(0, min(1, (lufs_val_db - lufs_min_db) / (lufs_max_db - lufs_min_db)));
-  lufs_fill = lufs_valid ? (lufs_norm * meter_w) : 0;
+  lufs_fill = is_playing ? (lufs_norm * meter_w) : 0;
   lufs_lim_norm = max(0, min(1, (this.lufs_s_limit_db - lufs_min_db) / (lufs_max_db - lufs_min_db)));
   lufs_warn_norm = max(0, min(1, (this.lufs_s_limit_db - 1.0 - lufs_min_db) / (lufs_max_db - lufs_min_db)));
   
   lufs_warn_w = lufs_warn_norm * meter_w;
   lufs_crit_w = lufs_lim_norm * meter_w;
   
-  lufs_valid ? (
-    w_g = min(lufs_fill, lufs_warn_w);
+  is_playing ? (
+    w_g =min(lufs_fill, lufs_warn_w);
     w_g > 0 ? ( gfx_r=0.15; gfx_g=0.65; gfx_b=0.35; gfx_a=1; gfx_rect(x + pad_x, bar_y, w_g, meter_bar_h); );
     
     w_y = min(lufs_fill, lufs_crit_w) - lufs_warn_w;
@@ -447,25 +457,48 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
     w_r > 0 ? ( gfx_r=0.75; gfx_g=0.10; gfx_b=0.10; gfx_a=1; gfx_rect(x + pad_x + lufs_crit_w, bar_y, w_r, meter_bar_h); );
   );
 
-  // LUFS Values
-  gfx_setfont(1, #font_ui, f_sz_val);
-  gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.8;
+  // LUFS readout
+  lufs_valid ? sprintf(#lufs_num, "%+.1f", this.lufs_s_db) : strcpy(#lufs_num, "--.-");
+  this.lufs_abs_count > 0 ? sprintf(#lufsi, "INT: %+.1f", this.lufs_i_db) : sprintf(#lufsi, "INT: --.-");
+
+  f_sz_row = f_sz_val;
+  lufs_compact = 0;
+  gfx_setfont(1, #font_ui, f_sz_row);
   gfx_measurestr("LUFS-S:", lufs_pref_w, th);
   gfx_measurestr(" ", lufs_sp_w, th);
   gfx_measurestr("-36.0", lufs_num_max_w1, th);
   gfx_measurestr("+6.0", lufs_num_max_w2, th);
   gfx_measurestr("--.-", lufs_num_max_w3, th);
   lufs_num_box_w = max(lufs_num_max_w1, max(lufs_num_max_w2, lufs_num_max_w3));
-  
-  lufs_valid ? sprintf(#lufs_num, "%+.1f", this.lufs_s_db) : strcpy(#lufs_num, "--.-");
-  gfx_measurestr(#lufs_num, lufs_num_w, th);
-  
   lufs_w = lufs_pref_w + lufs_sp_w + lufs_num_box_w;
+  gfx_measurestr(#lufsi, int_w, int_h);
+
+  (int_w + row_gap + lufs_w > meter_w) ? (
+    lufs_compact = 1;
+    row_iter = 0;
+    while (row_iter < 6) (
+      gfx_setfont(1, #font_ui, f_sz_row);
+      gfx_measurestr("ST:", lufs_pref_w, th);
+      gfx_measurestr(" ", lufs_sp_w, th);
+      gfx_measurestr("-36.0", lufs_num_max_w1, th);
+      gfx_measurestr("+6.0", lufs_num_max_w2, th);
+      gfx_measurestr("--.-", lufs_num_max_w3, th);
+      lufs_num_box_w = max(lufs_num_max_w1, max(lufs_num_max_w2, lufs_num_max_w3));
+      lufs_w = lufs_pref_w + lufs_sp_w + lufs_num_box_w;
+      gfx_measurestr(#lufsi, int_w, int_h);
+      (int_w + row_gap + lufs_w <= meter_w || f_sz_row <= min_font) ? (
+        row_iter = 6;
+      ) : (
+        f_sz_row = max(min_font, floor(f_sz_row * 0.88));
+        row_iter += 1;
+      );
+    );
+  );
+
+  gfx_measurestr(#lufs_num, lufs_num_w, th);
+  gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.8;
   lufs_x = x + w - pad_x - lufs_w;
   lufs_y = bar_y - th - gap_y;
-  
-  this.lufs_abs_count > 0 ? sprintf(#lufsi, "INT: %+.1f", this.lufs_i_db) : sprintf(#lufsi, "INT: --.-");
-  gfx_measurestr(#lufsi, int_w, int_h);
   int_x = x + pad_x; int_y = lufs_y;
   
   hover_lufs = (mouse_x >= lufs_x && mouse_x <= lufs_x + lufs_w && mouse_y >= lufs_y && mouse_y <= lufs_y + th) ||
@@ -476,12 +509,12 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   );
   
   gfx_a = hover_lufs ? 1.0 : 0.8;
-  gfx_x = lufs_x; gfx_y = lufs_y; gfx_drawstr("LUFS-S:");
+  gfx_x = lufs_x; gfx_y = lufs_y; gfx_drawstr(lufs_compact ? "ST:" : "LUFS-S:");
   gfx_x = lufs_x + lufs_pref_w; gfx_y = lufs_y; gfx_drawstr(" ");
   gfx_x = lufs_x + lufs_pref_w + lufs_sp_w + (lufs_num_box_w - lufs_num_w); gfx_y = lufs_y; gfx_drawstr(#lufs_num);
   gfx_x = int_x; gfx_y = int_y; gfx_drawstr(#lufsi);
 
-  // LUFS target (bottom-right)
+  // LUFS target
   gfx_setfont(1, #font_ui, f_sz_lim);
   gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.55;
   sprintf(#limstr, "LIM %+.1f LUFS", this.lufs_s_limit_db);
@@ -494,4 +527,21 @@ function mod_meter_gfx(x, y, w, h, scale) local(peak_min_db, peak_max_db, tp_db,
   gfx_y = y + h - lim_h - floor(4*scale);
   gfx_drawstr(#limstr);
 
+);
+
+function mod_meter_publish(dst) (
+  gmem[dst+0] = this.tp_meter;      gmem[dst+1] = this.tp_max_peak;
+  gmem[dst+2] = this.tp_limit_db;   gmem[dst+3] = this.lufs_bar_db;
+  gmem[dst+4] = this.lufs_s_db;     gmem[dst+5] = this.lufs_i_db;
+  gmem[dst+6] = this.lufs_st_filled; gmem[dst+7] = this.lufs_abs_count;
+  gmem[dst+8] = this.lufs_s_limit_db;
+);
+
+function mod_meter_load(src) (
+  this.tp_meter = gmem[src+0];      this.tp_max_peak = gmem[src+1];
+  this.tp_limit_db = gmem[src+2];   this.lufs_bar_db = gmem[src+3];
+  this.lufs_s_db = gmem[src+4];     this.lufs_i_db = gmem[src+5];
+  this.lufs_st_filled = gmem[src+6]; this.lufs_abs_count = gmem[src+7];
+  this.lufs_s_limit_db = gmem[src+8];
+  this.inv_log10 = 1/log(10);
 );

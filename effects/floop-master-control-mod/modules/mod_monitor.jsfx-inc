@@ -8,13 +8,7 @@ function mod_monitor_init(slot_id, mem_start, mem_size) (
   this.mem = mem_start;
 );
 
-function mod_monitor_sample(l, r) (
-  // Monitor module doesn't do its own DSP.
-  // The host processes monitor routing for all slots after this.
-  0;
-);
-
-function mod_monitor_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, btn_area_y, btn_w2, btn_h, bx, gap, lbl_norm, lbl_mono, lbl_side, row_w, btn_w3, dim_x, dim_y, dim_w, dim_h, dim_hover, dy, dim_new, band_x, band_y, band_h, band_gap, show_xover_ui, xover_h, avail_h, cap_h, s_x, s_y, s_w, s_h, s_w2, x1_x, x2_x, x1_hov, x2_hov, norm, f, ln_den, tw, th) (
+function mod_monitor_gfx(x, y, w, h, scale) local(top_pad, bottom_pad, btn_area_y, btn_w2, btn_h, bx, gap, lbl_norm, lbl_mono, lbl_side, row_w, btn_w3, dim_x, dim_y, dim_w, dim_h, dim_hover, dy, dim_new, band_x, band_y, band_h, band_gap, show_xover_ui, xover_h, avail_h, cap_h, s_x, s_y, s_w, s_h, s_w2, x1_x, x2_x, x1_hov, x2_hov, norm, f, ln_den, tw, th) (
   this.mouse_click = ui_click_l;
   this.mouse_click_r = ui_click_r;
 
@@ -27,7 +21,6 @@ function mod_monitor_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, 
   gfx_line(x, y, x, y+h);
   gfx_line(x+w, y, x+w, y+h);
   
-  title_h = 0;
   top_pad = max(4, floor(6 * scale));
   bottom_pad = max(4, floor(6 * scale));
 
@@ -211,4 +204,16 @@ function mod_monitor_gfx(x, y, w, h, scale) local(title_h, top_pad, bottom_pad, 
     gfx_drawstr(#xo_lbl);
   );
 
+);
+
+function mod_monitor_publish(dst) (
+  gmem[dst+0] = monitor_mode; gmem[dst+1] = dim_active; gmem[dst+2] = dim_db;
+  gmem[dst+3] = band_focus_low; gmem[dst+4] = band_focus_mid; gmem[dst+5] = band_focus_high;
+  gmem[dst+6] = xover1_hz; gmem[dst+7] = xover2_hz;
+);
+
+function mod_monitor_load(src) (
+  monitor_mode = gmem[src+0]; dim_active = gmem[src+1]; dim_db = gmem[src+2];
+  band_focus_low = gmem[src+3]; band_focus_mid = gmem[src+4]; band_focus_high = gmem[src+5];
+  xover1_hz = gmem[src+6]; xover2_hz = gmem[src+7];
 );

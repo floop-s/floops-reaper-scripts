@@ -1,10 +1,14 @@
 desc:Floop Master Control (Modular)
-// @version 1.1.0
+// @version 1.2.0
 // @author Floop-s
 // @license GPL-3.0
 // @changelog
-//   + Monitor: Support arbitrary multi-band selections (e.g., Low+High) via additive LR4 routing.
-//   + Fix: Add 1-pole lowpass smoothing to monitor gain to prevent audio clicks when toggling DIM.
+//   + New: Floop Master Control View (second-screen viewer, 3x3/AUTO grid, read-only)
+//   + Spectrum & Spectrogram: true stereo energy in ST mode; Spectrum FFT moved to audio thread
+//   + Monitor: click-free switching and bit-exact passthrough in Normal mode
+//   + VU Meter: AES-17 calibration, redesigned dial, srate-independent ballistics, always-visible RT/OS
+//   + TP/LUFS: lower true-peak CPU, srate-independent release, clean LUFS-S seek restart, MCP anti-overlap
+//   + Fixes: Spectrum slider drag/click-through, selective slot reset, Oscilloscope labels, cross-OS font
 //
 // @about
 //   Modular master monitoring and analysis tool for REAPER.
@@ -20,10 +24,12 @@ desc:Floop Master Control (Modular)
 //   - Spectrogram
 //   - Monitor control (Dim, Solo Mid/Side, Low/Mid/High focus)
 //   - VU meter
+//   - Second-screen viewer (Floop Master Control View)
 //
 //   Keywords: LUFS, true peak, spectrum, spectrogram, phase, stereo, monitor, mastering.
 // @provides
 //   [effect] .
+//   [effect] floop-master-control-view.jsfx
 //   [nomain] modules/*.jsfx-inc
 
 import modules/mod_meter.jsfx-inc
@@ -71,7 +77,7 @@ slider29:spec_show_peak=0<0,1,1>Spectrum Show Peak
 slider20:vu_calib=18<10,24,1>VU Calibration (-dBFS)
 slider21:spectrogram_speed=1<1,10,1>Spectrogram Speed
 
-options:no_meter
+options:no_meter gmem=FloopMasterControl
 
 @init
 ext_noinit = 1.0;
@@ -79,7 +85,7 @@ ext_noinit = 1.0;
 active_slot1_type = active_slot2_type = active_slot3_type = active_slot4_type = active_slot5_type = active_slot6_type = active_slot7_type = active_slot8_type = active_slot9_type = -1;
 
 
-strcpy(#font_ui, "Arial, Helvetica, sans-serif");
+strcpy(#font_ui, "Arial");
 
 c_bg_r = 0.10; c_bg_g = 0.10; c_bg_b = 0.12;
 c_header_r = 0.18; c_header_g = 0.18; c_header_b = 0.20;
@@ -96,8 +102,8 @@ ui_block_clicks = 0;
 mem_ptr = 10000; 
 
 slot_mem_meter = 5000;
-slot_mem_spectrum = 60000;
-slot_mem_stereo = 3000;
+slot_mem_spectrum = 65536;
+slot_mem_stereo = 20000;
 slot_mem_phase = 2000;
 slot_mem_correlometer = 60000;
 slot_mem_oscilloscope = 500000;
@@ -226,12 +232,9 @@ slot9_m7.mod_monitor_init(9, p9, slot_mem_monitor); p9 += slot_mem_monitor;
 slot9_m8.mod_vumeter_init(9, p9, slot_mem_vumeter); p9 += slot_mem_vumeter;
 slot9_m9.mod_spectrogram_init(9, p9, slot_mem_spectrogram); p9 += slot_mem_spectrogram;
 
-// Host UI state
-ui_scale = 1.0;
+// Monitor & Crossover State
 
 band_xfade = 0;
-band_focus_last_lp = lp120_active;
-band_focus_last_hi = mid_high_focus;
 xover_srate = 0;
 xover1_smooth = xover1_hz;
 xover2_smooth = xover2_hz;
@@ -239,50 +242,50 @@ xover1_coeff_fc = -1;
 xover2_coeff_fc = -1;
 band_xfade_a = 1;
 band_xfade_b = 0;
+bf_w_low = band_focus_low;
+bf_w_mid = band_focus_mid;
+bf_w_high = band_focus_high;
+mm_w_st = monitor_mode == 0; mm_w_mid = monitor_mode == 1; mm_w_side = monitor_mode == 2;
+SNAP_EPS = 0.000001; // ~ -120 dB
 
 lp1_b0 = 1; lp1_b1 = 0; lp1_b2 = 0; lp1_a1 = 0; lp1_a2 = 0;
 hp1_b0 = 1; hp1_b1 = 0; hp1_b2 = 0; hp1_a1 = 0; hp1_a2 = 0;
 lp2_b0 = 1; lp2_b1 = 0; lp2_b2 = 0; lp2_a1 = 0; lp2_a2 = 0;
 hp2_b0 = 1; hp2_b1 = 0; hp2_b2 = 0; hp2_a1 = 0; hp2_a2 = 0;
 
-function ResetSlots() (
-  active_slot1_type == 1 ? slot1_m1.mod_meter_reset() : active_slot1_type == 2 ? slot1_m2.mod_spectrum_reset() : active_slot1_type == 3 ? slot1_m3.mod_phase_reset() : active_slot1_type == 4 ? slot1_m4.mod_correlometer_reset() : active_slot1_type == 5 ? slot1_m5.mod_stereo_reset() : active_slot1_type == 6 ? slot1_m6.mod_oscilloscope_reset() : active_slot1_type == 8 ? slot1_m8.mod_vumeter_reset() : active_slot1_type == 9 ? slot1_m9.mod_spectrogram_reset();
-  active_slot2_type == 1 ? slot2_m1.mod_meter_reset() : active_slot2_type == 2 ? slot2_m2.mod_spectrum_reset() : active_slot2_type == 3 ? slot2_m3.mod_phase_reset() : active_slot2_type == 4 ? slot2_m4.mod_correlometer_reset() : active_slot2_type == 5 ? slot2_m5.mod_stereo_reset() : active_slot2_type == 6 ? slot2_m6.mod_oscilloscope_reset() : active_slot2_type == 8 ? slot2_m8.mod_vumeter_reset() : active_slot2_type == 9 ? slot2_m9.mod_spectrogram_reset();
-  active_slot3_type == 1 ? slot3_m1.mod_meter_reset() : active_slot3_type == 2 ? slot3_m2.mod_spectrum_reset() : active_slot3_type == 3 ? slot3_m3.mod_phase_reset() : active_slot3_type == 4 ? slot3_m4.mod_correlometer_reset() : active_slot3_type == 5 ? slot3_m5.mod_stereo_reset() : active_slot3_type == 6 ? slot3_m6.mod_oscilloscope_reset() : active_slot3_type == 8 ? slot3_m8.mod_vumeter_reset() : active_slot3_type == 9 ? slot3_m9.mod_spectrogram_reset();
-  active_slot4_type == 1 ? slot4_m1.mod_meter_reset() : active_slot4_type == 2 ? slot4_m2.mod_spectrum_reset() : active_slot4_type == 3 ? slot4_m3.mod_phase_reset() : active_slot4_type == 4 ? slot4_m4.mod_correlometer_reset() : active_slot4_type == 5 ? slot4_m5.mod_stereo_reset() : active_slot4_type == 6 ? slot4_m6.mod_oscilloscope_reset() : active_slot4_type == 8 ? slot4_m8.mod_vumeter_reset() : active_slot4_type == 9 ? slot4_m9.mod_spectrogram_reset();
-  active_slot5_type == 1 ? slot5_m1.mod_meter_reset() : active_slot5_type == 2 ? slot5_m2.mod_spectrum_reset() : active_slot5_type == 3 ? slot5_m3.mod_phase_reset() : active_slot5_type == 4 ? slot5_m4.mod_correlometer_reset() : active_slot5_type == 5 ? slot5_m5.mod_stereo_reset() : active_slot5_type == 6 ? slot5_m6.mod_oscilloscope_reset() : active_slot5_type == 8 ? slot5_m8.mod_vumeter_reset() : active_slot5_type == 9 ? slot5_m9.mod_spectrogram_reset();
-  active_slot6_type == 1 ? slot6_m1.mod_meter_reset() : active_slot6_type == 2 ? slot6_m2.mod_spectrum_reset() : active_slot6_type == 3 ? slot6_m3.mod_phase_reset() : active_slot6_type == 4 ? slot6_m4.mod_correlometer_reset() : active_slot6_type == 5 ? slot6_m5.mod_stereo_reset() : active_slot6_type == 6 ? slot6_m6.mod_oscilloscope_reset() : active_slot6_type == 8 ? slot6_m8.mod_vumeter_reset() : active_slot6_type == 9 ? slot6_m9.mod_spectrogram_reset();
-  active_slot7_type == 1 ? slot7_m1.mod_meter_reset() : active_slot7_type == 2 ? slot7_m2.mod_spectrum_reset() : active_slot7_type == 3 ? slot7_m3.mod_phase_reset() : active_slot7_type == 4 ? slot7_m4.mod_correlometer_reset() : active_slot7_type == 5 ? slot7_m5.mod_stereo_reset() : active_slot7_type == 6 ? slot7_m6.mod_oscilloscope_reset() : active_slot7_type == 8 ? slot7_m8.mod_vumeter_reset() : active_slot7_type == 9 ? slot7_m9.mod_spectrogram_reset();
-  active_slot8_type == 1 ? slot8_m1.mod_meter_reset() : active_slot8_type == 2 ? slot8_m2.mod_spectrum_reset() : active_slot8_type == 3 ? slot8_m3.mod_phase_reset() : active_slot8_type == 4 ? slot8_m4.mod_correlometer_reset() : active_slot8_type == 5 ? slot8_m5.mod_stereo_reset() : active_slot8_type == 6 ? slot8_m6.mod_oscilloscope_reset() : active_slot8_type == 8 ? slot8_m8.mod_vumeter_reset() : active_slot8_type == 9 ? slot8_m9.mod_spectrogram_reset();
-  active_slot9_type == 1 ? slot9_m1.mod_meter_reset() : active_slot9_type == 2 ? slot9_m2.mod_spectrum_reset() : active_slot9_type == 3 ? slot9_m3.mod_phase_reset() : active_slot9_type == 4 ? slot9_m4.mod_correlometer_reset() : active_slot9_type == 5 ? slot9_m5.mod_stereo_reset() : active_slot9_type == 6 ? slot9_m6.mod_oscilloscope_reset() : active_slot9_type == 8 ? slot9_m8.mod_vumeter_reset() : active_slot9_type == 9 ? slot9_m9.mod_spectrogram_reset();
+function ResetSlot(idx) (
+  idx == 1 ? (active_slot1_type == 1 ? slot1_m1.mod_meter_reset() : active_slot1_type == 2 ? slot1_m2.mod_spectrum_reset() : active_slot1_type == 3 ? slot1_m3.mod_phase_reset() : active_slot1_type == 4 ? slot1_m4.mod_correlometer_reset() : active_slot1_type == 5 ? slot1_m5.mod_stereo_reset() : active_slot1_type == 6 ? slot1_m6.mod_oscilloscope_reset() : active_slot1_type == 8 ? slot1_m8.mod_vumeter_reset() : active_slot1_type == 9 ? slot1_m9.mod_spectrogram_reset();) :
+  idx == 2 ? (active_slot2_type == 1 ? slot2_m1.mod_meter_reset() : active_slot2_type == 2 ? slot2_m2.mod_spectrum_reset() : active_slot2_type == 3 ? slot2_m3.mod_phase_reset() : active_slot2_type == 4 ? slot2_m4.mod_correlometer_reset() : active_slot2_type == 5 ? slot2_m5.mod_stereo_reset() : active_slot2_type == 6 ? slot2_m6.mod_oscilloscope_reset() : active_slot2_type == 8 ? slot2_m8.mod_vumeter_reset() : active_slot2_type == 9 ? slot2_m9.mod_spectrogram_reset();) :
+  idx == 3 ? (active_slot3_type == 1 ? slot3_m1.mod_meter_reset() : active_slot3_type == 2 ? slot3_m2.mod_spectrum_reset() : active_slot3_type == 3 ? slot3_m3.mod_phase_reset() : active_slot3_type == 4 ? slot3_m4.mod_correlometer_reset() : active_slot3_type == 5 ? slot3_m5.mod_stereo_reset() : active_slot3_type == 6 ? slot3_m6.mod_oscilloscope_reset() : active_slot3_type == 8 ? slot3_m8.mod_vumeter_reset() : active_slot3_type == 9 ? slot3_m9.mod_spectrogram_reset();) :
+  idx == 4 ? (active_slot4_type == 1 ? slot4_m1.mod_meter_reset() : active_slot4_type == 2 ? slot4_m2.mod_spectrum_reset() : active_slot4_type == 3 ? slot4_m3.mod_phase_reset() : active_slot4_type == 4 ? slot4_m4.mod_correlometer_reset() : active_slot4_type == 5 ? slot4_m5.mod_stereo_reset() : active_slot4_type == 6 ? slot4_m6.mod_oscilloscope_reset() : active_slot4_type == 8 ? slot4_m8.mod_vumeter_reset() : active_slot4_type == 9 ? slot4_m9.mod_spectrogram_reset();) :
+  idx == 5 ? (active_slot5_type == 1 ? slot5_m1.mod_meter_reset() : active_slot5_type == 2 ? slot5_m2.mod_spectrum_reset() : active_slot5_type == 3 ? slot5_m3.mod_phase_reset() : active_slot5_type == 4 ? slot5_m4.mod_correlometer_reset() : active_slot5_type == 5 ? slot5_m5.mod_stereo_reset() : active_slot5_type == 6 ? slot5_m6.mod_oscilloscope_reset() : active_slot5_type == 8 ? slot5_m8.mod_vumeter_reset() : active_slot5_type == 9 ? slot5_m9.mod_spectrogram_reset();) :
+  idx == 6 ? (active_slot6_type == 1 ? slot6_m1.mod_meter_reset() : active_slot6_type == 2 ? slot6_m2.mod_spectrum_reset() : active_slot6_type == 3 ? slot6_m3.mod_phase_reset() : active_slot6_type == 4 ? slot6_m4.mod_correlometer_reset() : active_slot6_type == 5 ? slot6_m5.mod_stereo_reset() : active_slot6_type == 6 ? slot6_m6.mod_oscilloscope_reset() : active_slot6_type == 8 ? slot6_m8.mod_vumeter_reset() : active_slot6_type == 9 ? slot6_m9.mod_spectrogram_reset();) :
+  idx == 7 ? (active_slot7_type == 1 ? slot7_m1.mod_meter_reset() : active_slot7_type == 2 ? slot7_m2.mod_spectrum_reset() : active_slot7_type == 3 ? slot7_m3.mod_phase_reset() : active_slot7_type == 4 ? slot7_m4.mod_correlometer_reset() : active_slot7_type == 5 ? slot7_m5.mod_stereo_reset() : active_slot7_type == 6 ? slot7_m6.mod_oscilloscope_reset() : active_slot7_type == 8 ? slot7_m8.mod_vumeter_reset() : active_slot7_type == 9 ? slot7_m9.mod_spectrogram_reset();) :
+  idx == 8 ? (active_slot8_type == 1 ? slot8_m1.mod_meter_reset() : active_slot8_type == 2 ? slot8_m2.mod_spectrum_reset() : active_slot8_type == 3 ? slot8_m3.mod_phase_reset() : active_slot8_type == 4 ? slot8_m4.mod_correlometer_reset() : active_slot8_type == 5 ? slot8_m5.mod_stereo_reset() : active_slot8_type == 6 ? slot8_m6.mod_oscilloscope_reset() : active_slot8_type == 8 ? slot8_m8.mod_vumeter_reset() : active_slot8_type == 9 ? slot8_m9.mod_spectrogram_reset();) :
+  idx == 9 ? (active_slot9_type == 1 ? slot9_m1.mod_meter_reset() : active_slot9_type == 2 ? slot9_m2.mod_spectrum_reset() : active_slot9_type == 3 ? slot9_m3.mod_phase_reset() : active_slot9_type == 4 ? slot9_m4.mod_correlometer_reset() : active_slot9_type == 5 ? slot9_m5.mod_stereo_reset() : active_slot9_type == 6 ? slot9_m6.mod_oscilloscope_reset() : active_slot9_type == 8 ? slot9_m8.mod_vumeter_reset() : active_slot9_type == 9 ? slot9_m9.mod_spectrogram_reset(););
 );
+
+function ResetSlots() (
+  ResetSlot(1); ResetSlot(2); ResetSlot(3);
+  ResetSlot(4); ResetSlot(5); ResetSlot(6);
+  ResetSlot(7); ResetSlot(8); ResetSlot(9);
+);
+
+gm_token == 0 ? gm_token = floor((time_precise() * 1000000) % 1000000000) + rand(1000) + 1;
 
 @block
-// --- Monitor Band Focus Logic ---
-// Removed mutual exclusion. Allow arbitrary combinations.
-!init_band_focus_done ? (
-  last_band_focus_low = band_focus_low;
-  last_band_focus_mid = band_focus_mid;
-  last_band_focus_high = band_focus_high;
-  init_band_focus_done = 1;
-);
-
-last_band_focus_low = band_focus_low;
-last_band_focus_mid = band_focus_mid;
-last_band_focus_high = band_focus_high;
-
-// Shadow Variables for Thread-Safety
+// Sync active slot types
 slot_changed = 0;
-slot1_type != active_slot1_type ? (active_slot1_type = slot1_type; slot_changed = 1;);
-slot2_type != active_slot2_type ? (active_slot2_type = slot2_type; slot_changed = 1;);
-slot3_type != active_slot3_type ? (active_slot3_type = slot3_type; slot_changed = 1;);
-slot4_type != active_slot4_type ? (active_slot4_type = slot4_type; slot_changed = 1;);
-slot5_type != active_slot5_type ? (active_slot5_type = slot5_type; slot_changed = 1;);
-slot6_type != active_slot6_type ? (active_slot6_type = slot6_type; slot_changed = 1;);
-slot7_type != active_slot7_type ? (active_slot7_type = slot7_type; slot_changed = 1;);
-slot8_type != active_slot8_type ? (active_slot8_type = slot8_type; slot_changed = 1;);
-slot9_type != active_slot9_type ? (active_slot9_type = slot9_type; slot_changed = 1;);
-slot_changed ? ResetSlots();
+slot1_type != active_slot1_type ? (active_slot1_type = slot1_type; ResetSlot(1); slot_changed = 1;);
+slot2_type != active_slot2_type ? (active_slot2_type = slot2_type; ResetSlot(2); slot_changed = 1;);
+slot3_type != active_slot3_type ? (active_slot3_type = slot3_type; ResetSlot(3); slot_changed = 1;);
+slot4_type != active_slot4_type ? (active_slot4_type = slot4_type; ResetSlot(4); slot_changed = 1;);
+slot5_type != active_slot5_type ? (active_slot5_type = slot5_type; ResetSlot(5); slot_changed = 1;);
+slot6_type != active_slot6_type ? (active_slot6_type = slot6_type; ResetSlot(6); slot_changed = 1;);
+slot7_type != active_slot7_type ? (active_slot7_type = slot7_type; ResetSlot(7); slot_changed = 1;);
+slot8_type != active_slot8_type ? (active_slot8_type = slot8_type; ResetSlot(8); slot_changed = 1;);
+slot9_type != active_slot9_type ? (active_slot9_type = slot9_type; ResetSlot(9); slot_changed = 1;);
+slot_changed ? gm_force = 1;
 
 // Reset on playback start/seek
 play_state&1 ? (
@@ -292,7 +295,7 @@ play_state&1 ? (
   last_play_pos = -1;
 );
 
-// Call module block updates
+// Module block updates
 active_slot1_type > 0 ? ( active_slot1_type == 1 ? slot1_m1.mod_meter_block(tp_limit_mode, lufs_s_limit_db) : active_slot1_type == 2 ? slot1_m2.mod_spectrum_block(spec_avg_mode, spec_slope_db, spec_freeze, spec_smoothing_oct, spec_mode_ms, spec_hold, spec_show_peak) : active_slot1_type == 4 ? slot1_m4.mod_correlometer_block(spec_smoothing_oct) : active_slot1_type == 8 ? slot1_m8.mod_vumeter_block(vu_calib) : active_slot1_type == 9 ? slot1_m9.mod_spectrogram_block(spectrogram_speed); );
 active_slot2_type > 0 ? ( active_slot2_type == 1 ? slot2_m1.mod_meter_block(tp_limit_mode, lufs_s_limit_db) : active_slot2_type == 2 ? slot2_m2.mod_spectrum_block(spec_avg_mode, spec_slope_db, spec_freeze, spec_smoothing_oct, spec_mode_ms, spec_hold, spec_show_peak) : active_slot2_type == 4 ? slot2_m4.mod_correlometer_block(spec_smoothing_oct) : active_slot2_type == 8 ? slot2_m8.mod_vumeter_block(vu_calib) : active_slot2_type == 9 ? slot2_m9.mod_spectrogram_block(spectrogram_speed); );
 active_slot3_type > 0 ? ( active_slot3_type == 1 ? slot3_m1.mod_meter_block(tp_limit_mode, lufs_s_limit_db) : active_slot3_type == 2 ? slot3_m2.mod_spectrum_block(spec_avg_mode, spec_slope_db, spec_freeze, spec_smoothing_oct, spec_mode_ms, spec_hold, spec_show_peak) : active_slot3_type == 4 ? slot3_m4.mod_correlometer_block(spec_smoothing_oct) : active_slot3_type == 8 ? slot3_m8.mod_vumeter_block(vu_calib) : active_slot3_type == 9 ? slot3_m9.mod_spectrogram_block(spectrogram_speed); );
@@ -336,17 +339,10 @@ xover_srate != srate ? (
   hp2_2_x1_r = hp2_2_x2_r = hp2_2_y1_r = hp2_2_y2_r = 0;
 );
 
-current_focus_state = band_focus_low + band_focus_mid * 2 + band_focus_high * 4;
 active_bands = band_focus_low + band_focus_mid + band_focus_high;
 
-// Bypass filter if 0 or 3 bands selected (perfect reconstruction)
+// Bypass crossover when 0 or all 3 bands are active
 band_target = (active_bands > 0 && active_bands < 3) ? 1 : 0;
-
-(current_focus_state != last_focus_state) ? (
-  band_target && last_band_target ? band_xfade = 0;
-  last_focus_state = current_focus_state;
-);
-last_band_target = band_target;
 
 (band_target || band_xfade > 0.00001) ? (
   x_t1 = max(40, min(1000, xover1_hz));
@@ -400,6 +396,158 @@ last_band_target = band_target;
   );
 );
 
+// Second-screen gmem link (10 Hz presence tick)
+gm_tick_acc += samplesblock;
+gm_tick = !gm_started || slot_changed || gm_tick_acc >= srate * 0.1;
+gm_tick ? gm_tick_acc = 0;
+gm_tick ? (
+  gm_now = time_precise();
+  gm_key == 0 ? gm_key = floor((gm_now * 1000000) % 1000000000) + rand(1000) + 1;
+  gm_since == 0 ? gm_since = gm_now;
+  (gm_id < 1 || gm_id > 8) ? gm_id = 1;
+  gm_id = floor(gm_id);
+  gm_base = gm_id * 524288;
+  gm_ok = 1;
+  // Yield ID to older live owner
+  gm_moved = 0;
+  (gmem[gm_base + 15] != gm_token && gm_now - gmem[gm_base + 14] < 0.5 &&
+   (gmem[gm_base + 16] < gm_since || (gmem[gm_base + 16] == gm_since && gmem[gm_base + 15] < gm_token))) ? (
+    gm_found = 0; gm_i = 1;
+    loop(8,
+      gm_z = gm_i * 524288;
+      !gm_found && (gmem[gm_z + 15] == gm_token || gm_now - gmem[gm_z + 14] >= 0.5) ? (gm_id = gm_i; gm_found = 1;);
+      gm_i += 1;
+    );
+    gm_ok = gm_found;
+    gm_found ? gm_since = gm_now;
+    gm_base = gm_id * 524288;
+    gm_moved = 1;
+  );
+  // Regenerate key if duplicated from an older live instance
+  (!gm_started || gm_moved) ? (
+    gm_i = 1;
+    loop(8,
+      gm_z = gm_i * 524288;
+      (gm_i != gm_id && gmem[gm_z + 17] == gm_key && gmem[gm_z + 15] != gm_token &&
+       gm_now - gmem[gm_z + 14] < 0.5 && gmem[gm_z + 16] < gm_since) ?
+        gm_key = floor((gm_now * 1000000) % 1000000000) + rand(1000) + 1;
+      gm_i += 1;
+    );
+  );
+  gm_ok ? (
+    gmem[gm_base + 0] = 7461;          // magic
+    gmem[gm_base + 1] = 1;             // protocol version
+    gmem[gm_base + 2] += 1;            // heartbeat
+    gmem[gm_base + 2] > 1000000000 ? gmem[gm_base + 2] = 0;
+    gmem[gm_base + 3] = srate;
+    gmem[gm_base + 4] = play_state;
+    gmem[gm_base + 5]  = active_slot1_type;
+    gmem[gm_base + 6]  = active_slot2_type;
+    gmem[gm_base + 7]  = active_slot3_type;
+    gmem[gm_base + 8]  = active_slot4_type;
+    gmem[gm_base + 9]  = active_slot5_type;
+    gmem[gm_base + 10] = active_slot6_type;
+    gmem[gm_base + 11] = active_slot7_type;
+    gmem[gm_base + 12] = active_slot8_type;
+    gmem[gm_base + 13] = active_slot9_type;
+    gmem[gm_base + 14] = gm_now;        // last-alive time
+    gmem[gm_base + 15] = gm_token;      // session owner
+    gmem[gm_base + 16] = gm_since;      // owner since (precedence)
+    gmem[gm_base + 17] = gm_key;        // persistent link key
+  );
+  gm_view_now = gm_ok && (gm_now - gmem[gm_base + 18] < 0.5);
+  gm_view_now && !gm_view ? gm_force = 1;
+  gm_view = gm_view_now;
+  gm_started = 1;
+);
+// Publish slot data to View (30 Hz)
+!gm_view ? gm_pub_acc = 0 : gm_pub_acc += samplesblock;
+gm_view && (gm_force || gm_pub_acc >= srate / 30) ? (
+  gm_pub_acc = 0;
+  active_slot1_type == 1 ? slot1_m1.mod_meter_publish(gm_base + 1*32768);
+  active_slot2_type == 1 ? slot2_m1.mod_meter_publish(gm_base + 2*32768);
+  active_slot3_type == 1 ? slot3_m1.mod_meter_publish(gm_base + 3*32768);
+  active_slot4_type == 1 ? slot4_m1.mod_meter_publish(gm_base + 4*32768);
+  active_slot5_type == 1 ? slot5_m1.mod_meter_publish(gm_base + 5*32768);
+  active_slot6_type == 1 ? slot6_m1.mod_meter_publish(gm_base + 6*32768);
+  active_slot7_type == 1 ? slot7_m1.mod_meter_publish(gm_base + 7*32768);
+  active_slot8_type == 1 ? slot8_m1.mod_meter_publish(gm_base + 8*32768);
+  active_slot9_type == 1 ? slot9_m1.mod_meter_publish(gm_base + 9*32768);
+  active_slot1_type == 3 ? slot1_m3.mod_phase_publish(gm_base + 1*32768);
+  active_slot2_type == 3 ? slot2_m3.mod_phase_publish(gm_base + 2*32768);
+  active_slot3_type == 3 ? slot3_m3.mod_phase_publish(gm_base + 3*32768);
+  active_slot4_type == 3 ? slot4_m3.mod_phase_publish(gm_base + 4*32768);
+  active_slot5_type == 3 ? slot5_m3.mod_phase_publish(gm_base + 5*32768);
+  active_slot6_type == 3 ? slot6_m3.mod_phase_publish(gm_base + 6*32768);
+  active_slot7_type == 3 ? slot7_m3.mod_phase_publish(gm_base + 7*32768);
+  active_slot8_type == 3 ? slot8_m3.mod_phase_publish(gm_base + 8*32768);
+  active_slot9_type == 3 ? slot9_m3.mod_phase_publish(gm_base + 9*32768);
+  active_slot1_type == 8 ? slot1_m8.mod_vumeter_publish(gm_base + 1*32768);
+  active_slot2_type == 8 ? slot2_m8.mod_vumeter_publish(gm_base + 2*32768);
+  active_slot3_type == 8 ? slot3_m8.mod_vumeter_publish(gm_base + 3*32768);
+  active_slot4_type == 8 ? slot4_m8.mod_vumeter_publish(gm_base + 4*32768);
+  active_slot5_type == 8 ? slot5_m8.mod_vumeter_publish(gm_base + 5*32768);
+  active_slot6_type == 8 ? slot6_m8.mod_vumeter_publish(gm_base + 6*32768);
+  active_slot7_type == 8 ? slot7_m8.mod_vumeter_publish(gm_base + 7*32768);
+  active_slot8_type == 8 ? slot8_m8.mod_vumeter_publish(gm_base + 8*32768);
+  active_slot9_type == 8 ? slot9_m8.mod_vumeter_publish(gm_base + 9*32768);
+  active_slot1_type == 2 ? slot1_m2.mod_spectrum_publish(gm_base + 1*32768, gm_force);
+  active_slot2_type == 2 ? slot2_m2.mod_spectrum_publish(gm_base + 2*32768, gm_force);
+  active_slot3_type == 2 ? slot3_m2.mod_spectrum_publish(gm_base + 3*32768, gm_force);
+  active_slot4_type == 2 ? slot4_m2.mod_spectrum_publish(gm_base + 4*32768, gm_force);
+  active_slot5_type == 2 ? slot5_m2.mod_spectrum_publish(gm_base + 5*32768, gm_force);
+  active_slot6_type == 2 ? slot6_m2.mod_spectrum_publish(gm_base + 6*32768, gm_force);
+  active_slot7_type == 2 ? slot7_m2.mod_spectrum_publish(gm_base + 7*32768, gm_force);
+  active_slot8_type == 2 ? slot8_m2.mod_spectrum_publish(gm_base + 8*32768, gm_force);
+  active_slot9_type == 2 ? slot9_m2.mod_spectrum_publish(gm_base + 9*32768, gm_force);
+  active_slot1_type == 4 ? slot1_m4.mod_correlometer_publish(gm_base + 1*32768, gm_force);
+  active_slot2_type == 4 ? slot2_m4.mod_correlometer_publish(gm_base + 2*32768, gm_force);
+  active_slot3_type == 4 ? slot3_m4.mod_correlometer_publish(gm_base + 3*32768, gm_force);
+  active_slot4_type == 4 ? slot4_m4.mod_correlometer_publish(gm_base + 4*32768, gm_force);
+  active_slot5_type == 4 ? slot5_m4.mod_correlometer_publish(gm_base + 5*32768, gm_force);
+  active_slot6_type == 4 ? slot6_m4.mod_correlometer_publish(gm_base + 6*32768, gm_force);
+  active_slot7_type == 4 ? slot7_m4.mod_correlometer_publish(gm_base + 7*32768, gm_force);
+  active_slot8_type == 4 ? slot8_m4.mod_correlometer_publish(gm_base + 8*32768, gm_force);
+  active_slot9_type == 4 ? slot9_m4.mod_correlometer_publish(gm_base + 9*32768, gm_force);
+  active_slot1_type == 5 ? slot1_m5.mod_stereo_publish(gm_base + 1*32768, gm_force);
+  active_slot2_type == 5 ? slot2_m5.mod_stereo_publish(gm_base + 2*32768, gm_force);
+  active_slot3_type == 5 ? slot3_m5.mod_stereo_publish(gm_base + 3*32768, gm_force);
+  active_slot4_type == 5 ? slot4_m5.mod_stereo_publish(gm_base + 4*32768, gm_force);
+  active_slot5_type == 5 ? slot5_m5.mod_stereo_publish(gm_base + 5*32768, gm_force);
+  active_slot6_type == 5 ? slot6_m5.mod_stereo_publish(gm_base + 6*32768, gm_force);
+  active_slot7_type == 5 ? slot7_m5.mod_stereo_publish(gm_base + 7*32768, gm_force);
+  active_slot8_type == 5 ? slot8_m5.mod_stereo_publish(gm_base + 8*32768, gm_force);
+  active_slot9_type == 5 ? slot9_m5.mod_stereo_publish(gm_base + 9*32768, gm_force);
+  active_slot1_type == 6 ? slot1_m6.mod_oscilloscope_publish(gm_base + 1*32768, gm_force);
+  active_slot2_type == 6 ? slot2_m6.mod_oscilloscope_publish(gm_base + 2*32768, gm_force);
+  active_slot3_type == 6 ? slot3_m6.mod_oscilloscope_publish(gm_base + 3*32768, gm_force);
+  active_slot4_type == 6 ? slot4_m6.mod_oscilloscope_publish(gm_base + 4*32768, gm_force);
+  active_slot5_type == 6 ? slot5_m6.mod_oscilloscope_publish(gm_base + 5*32768, gm_force);
+  active_slot6_type == 6 ? slot6_m6.mod_oscilloscope_publish(gm_base + 6*32768, gm_force);
+  active_slot7_type == 6 ? slot7_m6.mod_oscilloscope_publish(gm_base + 7*32768, gm_force);
+  active_slot8_type == 6 ? slot8_m6.mod_oscilloscope_publish(gm_base + 8*32768, gm_force);
+  active_slot9_type == 6 ? slot9_m6.mod_oscilloscope_publish(gm_base + 9*32768, gm_force);
+  active_slot1_type == 9 ? slot1_m9.mod_spectrogram_publish(gm_base + 1*32768, gm_force);
+  active_slot2_type == 9 ? slot2_m9.mod_spectrogram_publish(gm_base + 2*32768, gm_force);
+  active_slot3_type == 9 ? slot3_m9.mod_spectrogram_publish(gm_base + 3*32768, gm_force);
+  active_slot4_type == 9 ? slot4_m9.mod_spectrogram_publish(gm_base + 4*32768, gm_force);
+  active_slot5_type == 9 ? slot5_m9.mod_spectrogram_publish(gm_base + 5*32768, gm_force);
+  active_slot6_type == 9 ? slot6_m9.mod_spectrogram_publish(gm_base + 6*32768, gm_force);
+  active_slot7_type == 9 ? slot7_m9.mod_spectrogram_publish(gm_base + 7*32768, gm_force);
+  active_slot8_type == 9 ? slot8_m9.mod_spectrogram_publish(gm_base + 8*32768, gm_force);
+  active_slot9_type == 9 ? slot9_m9.mod_spectrogram_publish(gm_base + 9*32768, gm_force);
+  active_slot1_type == 7 ? slot1_m7.mod_monitor_publish(gm_base + 1*32768);
+  active_slot2_type == 7 ? slot2_m7.mod_monitor_publish(gm_base + 2*32768);
+  active_slot3_type == 7 ? slot3_m7.mod_monitor_publish(gm_base + 3*32768);
+  active_slot4_type == 7 ? slot4_m7.mod_monitor_publish(gm_base + 4*32768);
+  active_slot5_type == 7 ? slot5_m7.mod_monitor_publish(gm_base + 5*32768);
+  active_slot6_type == 7 ? slot6_m7.mod_monitor_publish(gm_base + 6*32768);
+  active_slot7_type == 7 ? slot7_m7.mod_monitor_publish(gm_base + 7*32768);
+  active_slot8_type == 7 ? slot8_m7.mod_monitor_publish(gm_base + 8*32768);
+  active_slot9_type == 7 ? slot9_m7.mod_monitor_publish(gm_base + 9*32768);
+  gm_force = 0;
+);
+
 @sample
 l = spl0;
 r = spl1;
@@ -416,11 +564,28 @@ active_slot8_type > 0 ? ( active_slot8_type == 1 ? slot8_m1.mod_meter_sample(l, 
 active_slot9_type > 0 ? ( active_slot9_type == 1 ? slot9_m1.mod_meter_sample(l, r) : active_slot9_type == 3 ? slot9_m3.mod_phase_sample(l, r) : active_slot9_type == 8 ? slot9_m8.mod_vumeter_sample(l, r); );
 
 // 2. MONITOR ROUTING
-out_l = l; out_r = r;
-monitor_mode == 1 ? ( m = (out_l + out_r) * 0.5; out_l = m; out_r = m; );
-monitor_mode == 2 ? ( side = (l - r) * 0.5; out_l = side; out_r = -side; );
+// Smoothed Stereo/Mid/Side crossfade (~10 ms, snap for bit-exact passthrough)
+mm_w_st   = mm_w_st   * band_xfade_a + (monitor_mode == 0) * band_xfade_b;
+mm_w_mid  = mm_w_mid  * band_xfade_a + (monitor_mode == 1) * band_xfade_b;
+mm_w_side = mm_w_side * band_xfade_a + (monitor_mode == 2) * band_xfade_b;
+abs(mm_w_st   - (monitor_mode == 0)) < SNAP_EPS ? mm_w_st   = (monitor_mode == 0);
+abs(mm_w_mid  - (monitor_mode == 1)) < SNAP_EPS ? mm_w_mid  = (monitor_mode == 1);
+abs(mm_w_side - (monitor_mode == 2)) < SNAP_EPS ? mm_w_side = (monitor_mode == 2);
+m = (l + r) * 0.5;
+side = (l - r) * 0.5;
+out_l = mm_w_st * l + mm_w_mid * m + mm_w_side * side;
+out_r = mm_w_st * r + mm_w_mid * m - mm_w_side * side;
 
 band_xfade = band_xfade * band_xfade_a + band_target * band_xfade_b;
+abs(band_xfade - band_target) < SNAP_EPS ? band_xfade = band_target;
+
+// Smoothed band-focus crossfade
+bf_w_low  = bf_w_low  * band_xfade_a + band_focus_low  * band_xfade_b;
+bf_w_mid  = bf_w_mid  * band_xfade_a + band_focus_mid  * band_xfade_b;
+bf_w_high = bf_w_high * band_xfade_a + band_focus_high * band_xfade_b;
+abs(bf_w_low  - band_focus_low)  < SNAP_EPS ? bf_w_low  = band_focus_low;
+abs(bf_w_mid  - band_focus_mid)  < SNAP_EPS ? bf_w_mid  = band_focus_mid;
+abs(bf_w_high - band_focus_high) < SNAP_EPS ? bf_w_high = band_focus_high;
 
 (band_xfade > 0.00001) ? (
   x = out_l;
@@ -487,35 +652,40 @@ band_xfade = band_xfade * band_xfade_a + band_target * band_xfade_b;
   hp2_2_x2_r = hp2_2_x1_r; hp2_2_x1_r = x; hp2_2_y2_r = hp2_2_y1_r; hp2_2_y1_r = y;
   high_r = y;
 
-  b_l = (band_focus_low * low_l) + (band_focus_mid * mid_l) + (band_focus_high * high_l);
-  b_r = (band_focus_low * low_r) + (band_focus_mid * mid_r) + (band_focus_high * high_r);
+  b_l = (bf_w_low * low_l) + (bf_w_mid * mid_l) + (bf_w_high * high_l);
+  b_r = (bf_w_low * low_r) + (bf_w_mid * mid_r) + (bf_w_high * high_r);
   out_l = out_l * (1 - band_xfade) + b_l * band_xfade;
   out_r = out_r * (1 - band_xfade) + b_r * band_xfade;
 );
 
 current_gain += (target_gain - current_gain) * gain_smooth;
+abs(current_gain - target_gain) < SNAP_EPS * target_gain ? current_gain = target_gain;
 spl0 = out_l * current_gain;
 spl1 = out_r * current_gain;
 
 // 3. POST-MONITOR ANALYSIS
-active_slot1_type > 0 ? ( active_slot1_type == 2 ? slot1_m2.mod_spectrum_sample(spl0, spl1) : active_slot1_type == 4 ? slot1_m4.mod_correlometer_sample(spl0, spl1) : active_slot1_type == 5 ? slot1_m5.mod_stereo_sample(spl0, spl1) : active_slot1_type == 6 ? slot1_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot1_type == 7 ? slot1_m7.mod_monitor_sample(spl0, spl1) : active_slot1_type == 9 ? slot1_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot2_type > 0 ? ( active_slot2_type == 2 ? slot2_m2.mod_spectrum_sample(spl0, spl1) : active_slot2_type == 4 ? slot2_m4.mod_correlometer_sample(spl0, spl1) : active_slot2_type == 5 ? slot2_m5.mod_stereo_sample(spl0, spl1) : active_slot2_type == 6 ? slot2_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot2_type == 7 ? slot2_m7.mod_monitor_sample(spl0, spl1) : active_slot2_type == 9 ? slot2_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot3_type > 0 ? ( active_slot3_type == 2 ? slot3_m2.mod_spectrum_sample(spl0, spl1) : active_slot3_type == 4 ? slot3_m4.mod_correlometer_sample(spl0, spl1) : active_slot3_type == 5 ? slot3_m5.mod_stereo_sample(spl0, spl1) : active_slot3_type == 6 ? slot3_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot3_type == 7 ? slot3_m7.mod_monitor_sample(spl0, spl1) : active_slot3_type == 9 ? slot3_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot4_type > 0 ? ( active_slot4_type == 2 ? slot4_m2.mod_spectrum_sample(spl0, spl1) : active_slot4_type == 4 ? slot4_m4.mod_correlometer_sample(spl0, spl1) : active_slot4_type == 5 ? slot4_m5.mod_stereo_sample(spl0, spl1) : active_slot4_type == 6 ? slot4_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot4_type == 7 ? slot4_m7.mod_monitor_sample(spl0, spl1) : active_slot4_type == 9 ? slot4_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot5_type > 0 ? ( active_slot5_type == 2 ? slot5_m2.mod_spectrum_sample(spl0, spl1) : active_slot5_type == 4 ? slot5_m4.mod_correlometer_sample(spl0, spl1) : active_slot5_type == 5 ? slot5_m5.mod_stereo_sample(spl0, spl1) : active_slot5_type == 6 ? slot5_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot5_type == 7 ? slot5_m7.mod_monitor_sample(spl0, spl1) : active_slot5_type == 9 ? slot5_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot6_type > 0 ? ( active_slot6_type == 2 ? slot6_m2.mod_spectrum_sample(spl0, spl1) : active_slot6_type == 4 ? slot6_m4.mod_correlometer_sample(spl0, spl1) : active_slot6_type == 5 ? slot6_m5.mod_stereo_sample(spl0, spl1) : active_slot6_type == 6 ? slot6_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot6_type == 7 ? slot6_m7.mod_monitor_sample(spl0, spl1) : active_slot6_type == 9 ? slot6_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot7_type > 0 ? ( active_slot7_type == 2 ? slot7_m2.mod_spectrum_sample(spl0, spl1) : active_slot7_type == 4 ? slot7_m4.mod_correlometer_sample(spl0, spl1) : active_slot7_type == 5 ? slot7_m5.mod_stereo_sample(spl0, spl1) : active_slot7_type == 6 ? slot7_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot7_type == 7 ? slot7_m7.mod_monitor_sample(spl0, spl1) : active_slot7_type == 9 ? slot7_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot8_type > 0 ? ( active_slot8_type == 2 ? slot8_m2.mod_spectrum_sample(spl0, spl1) : active_slot8_type == 4 ? slot8_m4.mod_correlometer_sample(spl0, spl1) : active_slot8_type == 5 ? slot8_m5.mod_stereo_sample(spl0, spl1) : active_slot8_type == 6 ? slot8_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot8_type == 7 ? slot8_m7.mod_monitor_sample(spl0, spl1) : active_slot8_type == 9 ? slot8_m9.mod_spectrogram_sample(spl0, spl1); );
-active_slot9_type > 0 ? ( active_slot9_type == 2 ? slot9_m2.mod_spectrum_sample(spl0, spl1) : active_slot9_type == 4 ? slot9_m4.mod_correlometer_sample(spl0, spl1) : active_slot9_type == 5 ? slot9_m5.mod_stereo_sample(spl0, spl1) : active_slot9_type == 6 ? slot9_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot9_type == 7 ? slot9_m7.mod_monitor_sample(spl0, spl1) : active_slot9_type == 9 ? slot9_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot1_type > 0 ? ( active_slot1_type == 2 ? slot1_m2.mod_spectrum_sample(spl0, spl1) : active_slot1_type == 4 ? slot1_m4.mod_correlometer_sample(spl0, spl1) : active_slot1_type == 5 ? slot1_m5.mod_stereo_sample(spl0, spl1) : active_slot1_type == 6 ? slot1_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot1_type == 9 ? slot1_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot2_type > 0 ? ( active_slot2_type == 2 ? slot2_m2.mod_spectrum_sample(spl0, spl1) : active_slot2_type == 4 ? slot2_m4.mod_correlometer_sample(spl0, spl1) : active_slot2_type == 5 ? slot2_m5.mod_stereo_sample(spl0, spl1) : active_slot2_type == 6 ? slot2_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot2_type == 9 ? slot2_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot3_type > 0 ? ( active_slot3_type == 2 ? slot3_m2.mod_spectrum_sample(spl0, spl1) : active_slot3_type == 4 ? slot3_m4.mod_correlometer_sample(spl0, spl1) : active_slot3_type == 5 ? slot3_m5.mod_stereo_sample(spl0, spl1) : active_slot3_type == 6 ? slot3_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot3_type == 9 ? slot3_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot4_type > 0 ? ( active_slot4_type == 2 ? slot4_m2.mod_spectrum_sample(spl0, spl1) : active_slot4_type == 4 ? slot4_m4.mod_correlometer_sample(spl0, spl1) : active_slot4_type == 5 ? slot4_m5.mod_stereo_sample(spl0, spl1) : active_slot4_type == 6 ? slot4_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot4_type == 9 ? slot4_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot5_type > 0 ? ( active_slot5_type == 2 ? slot5_m2.mod_spectrum_sample(spl0, spl1) : active_slot5_type == 4 ? slot5_m4.mod_correlometer_sample(spl0, spl1) : active_slot5_type == 5 ? slot5_m5.mod_stereo_sample(spl0, spl1) : active_slot5_type == 6 ? slot5_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot5_type == 9 ? slot5_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot6_type > 0 ? ( active_slot6_type == 2 ? slot6_m2.mod_spectrum_sample(spl0, spl1) : active_slot6_type == 4 ? slot6_m4.mod_correlometer_sample(spl0, spl1) : active_slot6_type == 5 ? slot6_m5.mod_stereo_sample(spl0, spl1) : active_slot6_type == 6 ? slot6_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot6_type == 9 ? slot6_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot7_type > 0 ? ( active_slot7_type == 2 ? slot7_m2.mod_spectrum_sample(spl0, spl1) : active_slot7_type == 4 ? slot7_m4.mod_correlometer_sample(spl0, spl1) : active_slot7_type == 5 ? slot7_m5.mod_stereo_sample(spl0, spl1) : active_slot7_type == 6 ? slot7_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot7_type == 9 ? slot7_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot8_type > 0 ? ( active_slot8_type == 2 ? slot8_m2.mod_spectrum_sample(spl0, spl1) : active_slot8_type == 4 ? slot8_m4.mod_correlometer_sample(spl0, spl1) : active_slot8_type == 5 ? slot8_m5.mod_stereo_sample(spl0, spl1) : active_slot8_type == 6 ? slot8_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot8_type == 9 ? slot8_m9.mod_spectrogram_sample(spl0, spl1); );
+active_slot9_type > 0 ? ( active_slot9_type == 2 ? slot9_m2.mod_spectrum_sample(spl0, spl1) : active_slot9_type == 4 ? slot9_m4.mod_correlometer_sample(spl0, spl1) : active_slot9_type == 5 ? slot9_m5.mod_stereo_sample(spl0, spl1) : active_slot9_type == 6 ? slot9_m6.mod_oscilloscope_sample(spl0, spl1) : active_slot9_type == 9 ? slot9_m9.mod_spectrogram_sample(spl0, spl1); );
 
 @gfx 240 980
-// DPI support for Retina macOS / HiDPI Windows
+// Presence fallback while audio is paused
+(gm_started && gm_ok && gmem[gm_base + 15] == gm_token) ? (
+  gmem[gm_base + 14] = time_precise();
+);
+
+// Layout scaling
 scale_retina = max(gfx_ext_retina, 1.0);
 scale_w = (gfx_w / 240) * scale_retina;
 scale_h = (gfx_h / 980) * scale_retina;
 scale = min(scale_w, scale_h);
-scale = min(max(scale, 0.45), 2.0); // Clamp scale
-ui_scale = scale;
+scale = min(max(scale, 0.45), 2.0);
 
 compact_mode = gfx_w < 300;
 scale_font_w = (gfx_w / 380) * scale_retina;
@@ -550,7 +720,7 @@ ui_block_clicks && ((mouse_cap&3) == 0) ? ui_block_clicks = 0;
 ui_click_l = ui_block_clicks ? 0 : ui_click_l_raw;
 ui_click_r = ui_block_clicks ? 0 : ui_click_r_raw;
 
-// Title
+// Title bar
 gfx_r=c_header_r; gfx_g=c_header_g; gfx_b=c_header_b; gfx_a=1;
 header_h = max(20, floor(26 * scale));
 gfx_rect(0, 0, gfx_w, header_h);
@@ -560,20 +730,31 @@ gfx_measurestr("Floop Master Control (Modular)", tw, th);
 gfx_x = (gfx_w - tw)/2; gfx_y = (header_h - th)/2;
 gfx_drawstr("Floop Master Control (Modular)");
 
-// C Button (Toggle Sliders)
+// Instance ID
+gfx_setfont(1, #font_ui, f_sz_norm);
+gm_ok ? sprintf(#gm_lbl, "ID %d", gm_id) : strcpy(#gm_lbl, "ID -");
+gfx_measurestr(#gm_lbl, gm_lw, gm_lh);
+gm_lx = floor(8*scale);
+gm_lx + gm_lw + floor(6*scale) <= (gfx_w - tw)/2 ? (
+  gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.5;
+  gfx_x = gm_lx; gfx_y = (header_h - gm_lh)/2;
+  gfx_drawstr(#gm_lbl);
+);
+gfx_setfont(1, #font_ui, f_sz_title);
+gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.92;
+
+// Config button (toggle native sliders)
 btn_w = max(18, floor(22 * scale));
 btn_h = max(16, floor(20 * scale));
 btn_x = gfx_w - floor(8 * scale) - btn_w;
 btn_y = (header_h - btn_h)/2;
 
-// Button Hover/Click logic
 hover_c = mouse_x >= btn_x && mouse_x < btn_x+btn_w && mouse_y >= btn_y && mouse_y < btn_y+btn_h;
 down_c = hover_c && (mouse_cap&1);
 hover_c && ui_click_l ? (
   sliders_showing = slider_show(UI_SLIDER_MASK, -1) > 0;
 );
 
-// Draw C Button
 gfx_r=0.06; gfx_g=0.06; gfx_b=0.07; gfx_a=1;
 gfx_rect(btn_x, btn_y, btn_w, btn_h);
 sliders_showing ? (
@@ -605,7 +786,7 @@ function DrawSlotHeader(x, y, w, h, slot_id, type) (
   gfx_r=c_slot_r; gfx_g=c_slot_g; gfx_b=c_slot_b; gfx_a=1;
   gfx_rect(x, y, w, h);
   gfx_r=c_slot_edge_r; gfx_g=c_slot_edge_g; gfx_b=c_slot_edge_b; gfx_a=1;
-  gfx_rect(x, y, w, h, 0); // Outline
+  gfx_rect(x, y, w, h, 0);
   
   gfx_r=1; gfx_g=1; gfx_b=1; gfx_a=0.70;
   gfx_setfont(1, #font_ui, f_sz_norm);
@@ -613,7 +794,7 @@ function DrawSlotHeader(x, y, w, h, slot_id, type) (
   gfx_x = x + floor(8*scale); gfx_y = y + floor(6*scale);
   gfx_drawstr(#slot_txt);
   
-  // + Button for menu
+  // Slot menu button
   btn_w = max(18, floor(22 * scale));
   btn_h = max(16, floor(20 * scale));
   btn_x = x + w - btn_w - floor(6*scale);
@@ -649,7 +830,6 @@ function DrawSlotHeader(x, y, w, h, slot_id, type) (
 );
 
 active_slots > 0 ? (
-  // Se ci sono slot vuoti in mezzo, permetti di aggiungerne un altro alla fine se < 9
   add_btn_h = (active_slots < 9) ? floor(24 * scale) : 0;
   
   header_bar_h = max(20, floor(22 * scale));
@@ -664,7 +844,7 @@ active_slots > 0 ? (
   curr_y = header_h + floor(5*scale);
   min_slot_body_h = max(1, floor(24 * scale));
   
-  // Render slots sequentially
+  // Render active slots
   active_slot1_type > 0 ? (
     DrawSlotHeader(5, curr_y, gfx_w-10, header_bar_h, 1, active_slot1_type);
     slot_body_y = curr_y + header_bar_h;
@@ -747,7 +927,7 @@ active_slots > 0 ? (
     curr_y += slot_h;
   );
   
-  // Add Module Button at the bottom
+  // Add Module button
   active_slots < 9 ? (
     btn_w = gfx_w - 10;
     btn_x = 5;
@@ -769,7 +949,6 @@ active_slots > 0 ? (
     
     hover && ui_click_l ? (
       ui_block_clicks = 1; ui_click_l = 0; ui_click_r = 0;
-      // Find first empty slot
       target_slot = 0;
       active_slot1_type == 0 ? target_slot = 1 :
       active_slot2_type == 0 ? target_slot = 2 :
@@ -797,14 +976,16 @@ active_slots > 0 ? (
   );
 
 ) : (
-  gfx_x = (gfx_w - tw)/2; gfx_y = gfx_h/2;
+  gfx_setfont(1, #font_ui, f_sz_norm);
+  gfx_measurestr("No modules loaded. Click '+' to configure.", tw, th);
+  gfx_x = max(5, (gfx_w - tw)/2); gfx_y = gfx_h/2 - th;
   gfx_r=0.5; gfx_g=0.5; gfx_b=0.5;
   gfx_drawstr("No modules loaded. Click '+' to configure.");
   
-  // Big + button in the center when empty
+  // Empty state button
   btn_w = max(40, floor(40 * scale));
   btn_x = (gfx_w - btn_w)/2;
-  btn_y = gfx_y + floor(20 * scale);
+  btn_y = gfx_y + th + floor(14 * scale);
   
   hover = mouse_x >= btn_x && mouse_x < btn_x+btn_w && mouse_y >= btn_y && mouse_y < btn_y+btn_w;
   gfx_r=0.3; gfx_g=0.3; gfx_b=0.35;
@@ -831,7 +1012,7 @@ active_slots > 0 ? (
   );
 );
 
-// Popup Menu Handling
+// Module picker popup
 menu_trigger ? (
   menu_open = 1;
   menu_ignore_click = 1;
@@ -843,7 +1024,7 @@ menu_open ? (
   click_trig_raw = ui_click_l_raw;
   click_trig = click_trig_raw && !menu_ignore_click;
   item_h = max(max(16, floor(20 * scale)), floor(f_sz_norm * 1.55));
-  menu_w = max(210, floor(240 * scale));
+  menu_w = min(gfx_w, max(210, floor(240 * scale)));
   menu_h = item_h * 10;
   mx = menu_anchor_x;
   my = menu_anchor_y;
@@ -887,15 +1068,15 @@ menu_open ? (
 
     hov && click_trig ? (
       type_val = i;
-      menu_open_slot == 1 && slot1_type != type_val ? (slider1 = slot1_type = type_val;) :
-      menu_open_slot == 2 && slot2_type != type_val ? (slider2 = slot2_type = type_val;) :
-      menu_open_slot == 3 && slot3_type != type_val ? (slider3 = slot3_type = type_val;) :
-      menu_open_slot == 4 && slot4_type != type_val ? (slider4 = slot4_type = type_val;) :
-      menu_open_slot == 5 && slot5_type != type_val ? (slider5 = slot5_type = type_val;) :
-      menu_open_slot == 6 && slot6_type != type_val ? (slider6 = slot6_type = type_val;) :
-      menu_open_slot == 7 && slot7_type != type_val ? (slider7 = slot7_type = type_val;) :
-      menu_open_slot == 8 && slot8_type != type_val ? (slider26 = slot8_type = type_val;) :
-      menu_open_slot == 9 && slot9_type != type_val ? (slider27 = slot9_type = type_val;);
+      menu_open_slot == 1 && slot1_type != type_val ? (slider1 = slot1_type = type_val; sliderchange(slider1); slider_automate(1<<0);) :
+      menu_open_slot == 2 && slot2_type != type_val ? (slider2 = slot2_type = type_val; sliderchange(slider2); slider_automate(1<<1);) :
+      menu_open_slot == 3 && slot3_type != type_val ? (slider3 = slot3_type = type_val; sliderchange(slider3); slider_automate(1<<2);) :
+      menu_open_slot == 4 && slot4_type != type_val ? (slider4 = slot4_type = type_val; sliderchange(slider4); slider_automate(1<<3);) :
+      menu_open_slot == 5 && slot5_type != type_val ? (slider5 = slot5_type = type_val; sliderchange(slider5); slider_automate(1<<4);) :
+      menu_open_slot == 6 && slot6_type != type_val ? (slider6 = slot6_type = type_val; sliderchange(slider6); slider_automate(1<<5);) :
+      menu_open_slot == 7 && slot7_type != type_val ? (slider7 = slot7_type = type_val; sliderchange(slider7); slider_automate(1<<6);) :
+      menu_open_slot == 8 && slot8_type != type_val ? (slider26 = slot8_type = type_val; sliderchange(slider26); slider_automate(1<<25);) :
+      menu_open_slot == 9 && slot9_type != type_val ? (slider27 = slot9_type = type_val; sliderchange(slider27); slider_automate(1<<26););
       menu_open = 0;
     );
 
@@ -922,3 +1103,5 @@ file_var(0, slot6_m2.view_offset_db); file_var(0, slot6_m6.scope_view_seconds); 
 file_var(0, slot7_m2.view_offset_db); file_var(0, slot7_m6.scope_view_seconds); file_var(0, slot7_m6.scope_show_l); file_var(0, slot7_m6.scope_show_r); file_var(0, slot7_m8.vu_t99); file_var(0, slot7_m8.vu_os_target);
 file_var(0, slot8_m2.view_offset_db); file_var(0, slot8_m6.scope_view_seconds); file_var(0, slot8_m6.scope_show_l); file_var(0, slot8_m6.scope_show_r); file_var(0, slot8_m8.vu_t99); file_var(0, slot8_m8.vu_os_target);
 file_var(0, slot9_m2.view_offset_db); file_var(0, slot9_m6.scope_view_seconds); file_var(0, slot9_m6.scope_show_l); file_var(0, slot9_m6.scope_show_r); file_var(0, slot9_m8.vu_t99); file_var(0, slot9_m8.vu_os_target);
+file_avail(0) != 0 ? file_var(0, gm_id);
+file_avail(0) != 0 ? file_var(0, gm_key);
