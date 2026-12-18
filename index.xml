@@ -1,5 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Floop's Reaper Scripts" commit="dbca68d3142c754473c19ee273e99843cceb0a21">
+<index version="1" name="Floop's Reaper Scripts" commit="5e13c5b83047d57aefcb366c1d2915909fa7fb06">
+  <category name="effects/floop-bye-bye-plosive">
+    <reapack name="floop-bye-bye-plosive.jsfx" type="effect" desc="Floop Bye-Bye Plosive">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}{\f1 \fmodern Courier;}}
+{\colortbl;\red255\green0\blue0;\red0\green0\blue255;}
+\widowctrl\hyphauto
+
+{\pard \ql \f0 \sa180 \li0 \fi0 Dynamic vocal plosive suppressor for REAPER using a zero-phase-at-rest low-shelf engine.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Includes:\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Multi-band sub-fundamental and transient flux detector\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Static-pole Cytomic ZDF SVF dynamic low-shelf (12 / 24 dB/oct)\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Decoupled lookahead with automatic PDC reporting\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Real-time spectrum analyzer, shelf response curve, and GR meter\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Clickless Delta Listen (DLT) and Bypass (BYP) monitoring\sa180\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Transparent at rest; attenuates P/B/T mic blasts without dulling vocal body. Keywords: plosive, de-plosive, pop, vocal, dynamic shelf, speech, voice.\par}
+}
+]]></description>
+      </metadata>
+      <version name="1.0.0" author="Floop-s" time="2026-12-18T06:12:16Z">
+        <source>https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-bye-bye-plosive/floop-bye-bye-plosive.jsfx</source>
+      </version>
+    </reapack>
+  </category>
   <category name="effects/floop-chrominator">
     <reapack name="floop-chrominator.jsfx" type="effect" desc="Floop Chrominator (Stereo Analog Saturator)">
       <version name="1.1.0" author="Floop-s" time="2026-01-12T13:21:00Z">
@@ -80,7 +103,8 @@ GFX: Re-engineered Goniometer rendering for true lossless visualization of every
 {\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Oscilloscope\par}
 {\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Spectrogram\par}
 {\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Monitor control (Dim, Solo Mid/Side, Low/Mid/High focus)\par}
-{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab VU meter\sa180\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab VU meter\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Second-screen viewer (Floop Master Control View)\sa180\par}
 {\pard \ql \f0 \sa180 \li0 \fi0 Keywords: LUFS, true peak, spectrum, spectrogram, phase, stereo, monitor, mastering.\par}
 }
 ]]></description>
@@ -110,6 +134,25 @@ GFX: Re-engineered Goniometer rendering for true lossless visualization of every
         <source file="modules/mod_spectrum.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/95857bdb80be675f4fbe905f183f62fc61b99ffd/effects/floop-master-control-mod/modules/mod_spectrum.jsfx-inc</source>
         <source file="modules/mod_stereo.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/95857bdb80be675f4fbe905f183f62fc61b99ffd/effects/floop-master-control-mod/modules/mod_stereo.jsfx-inc</source>
         <source file="modules/mod_vumeter.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/95857bdb80be675f4fbe905f183f62fc61b99ffd/effects/floop-master-control-mod/modules/mod_vumeter.jsfx-inc</source>
+      </version>
+      <version name="1.2.0" author="Floop-s" time="2026-12-18T06:12:16Z">
+        <changelog><![CDATA[+ New: Floop Master Control View (second-screen viewer, 3x3/AUTO grid, read-only)
++ Spectrum & Spectrogram: true stereo energy in ST mode; Spectrum FFT moved to audio thread
++ Monitor: click-free switching and bit-exact passthrough in Normal mode
++ VU Meter: AES-17 calibration, redesigned dial, srate-independent ballistics, always-visible RT/OS
++ TP/LUFS: lower true-peak CPU, srate-independent release, clean LUFS-S seek restart, MCP anti-overlap
++ Fixes: Spectrum slider drag/click-through, selective slot reset, Oscilloscope labels, cross-OS font]]></changelog>
+        <source type="effect">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/floop-master-control-mod.jsfx</source>
+        <source type="effect" file="floop-master-control-view.jsfx">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/floop-master-control-view.jsfx</source>
+        <source file="modules/mod_correlometer.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_correlometer.jsfx-inc</source>
+        <source file="modules/mod_meter.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_meter.jsfx-inc</source>
+        <source file="modules/mod_monitor.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_monitor.jsfx-inc</source>
+        <source file="modules/mod_oscilloscope.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_oscilloscope.jsfx-inc</source>
+        <source file="modules/mod_phase.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_phase.jsfx-inc</source>
+        <source file="modules/mod_spectrogram.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_spectrogram.jsfx-inc</source>
+        <source file="modules/mod_spectrum.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_spectrum.jsfx-inc</source>
+        <source file="modules/mod_stereo.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_stereo.jsfx-inc</source>
+        <source file="modules/mod_vumeter.jsfx-inc">https://github.com/floop-s/floops-reaper-scripts/raw/5e13c5b83047d57aefcb366c1d2915909fa7fb06/effects/floop-master-control-mod/modules/mod_vumeter.jsfx-inc</source>
       </version>
     </reapack>
   </category>
