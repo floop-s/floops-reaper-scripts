@@ -1,14 +1,9 @@
 desc:Floop Master Control (Modular)
-// @version 1.2.0
+// @version 1.2.1
 // @author Floop-s
 // @license GPL-3.0
 // @changelog
-//   + New: Floop Master Control View (second-screen viewer, 3x3/AUTO grid, read-only)
-//   + Spectrum & Spectrogram: true stereo energy in ST mode; Spectrum FFT moved to audio thread
-//   + Monitor: click-free switching and bit-exact passthrough in Normal mode
-//   + VU Meter: AES-17 calibration, redesigned dial, srate-independent ballistics, always-visible RT/OS
-//   + TP/LUFS: lower true-peak CPU, srate-independent release, clean LUFS-S seek restart, MCP anti-overlap
-//   + Fixes: Spectrum slider drag/click-through, selective slot reset, Oscilloscope labels, cross-OS font
+//   + View: keep layout visible in Idle state when REAPER loses focus or closes the audio device
 //
 // @about
 //   Modular master monitoring and analysis tool for REAPER.

@@ -1,6 +1,6 @@
 desc:Floop Master Control View
 // @noindex
-// @version 1.0.0
+// @version 1.0.1
 // @author Floop-s
 // @license GPL-3.0
 // @about
@@ -138,17 +138,22 @@ function mod_name(t) (
 @gfx 1200 700
 // Master discovery & gmem link
 now = time_precise();
-live_n = 0; linked_id = 0; one_id = 0; one_key = 0;
+live_n = 0; linked_id = 0; idle_id = 0; master_live = 0; one_id = 0; one_key = 0;
 id = 1;
 loop(8,
   z = id * 524288;
-  (gmem[z] == 7461 && now - gmem[z + 14] < 0.5) ? (
-    live_n += 1; one_id = id; one_key = gmem[z + 17];
-    (link_key != 0 && gmem[z + 17] == link_key && linked_id == 0) ? (linked_id = id;);
+  gmem[z] == 7461 ? (
+    (now - gmem[z + 14] < 1.0) ? (
+      live_n += 1; one_id = id; one_key = gmem[z + 17];
+      (link_key != 0 && gmem[z + 17] == link_key && linked_id == 0) ? (linked_id = id; master_live = 1;);
+    ) : (
+      (link_key != 0 && gmem[z + 17] == link_key && idle_id == 0) ? (idle_id = id;);
+    );
   );
   id += 1;
 );
-(link_key == 0 && live_n == 1) ? (link_key = one_key; linked_id = one_id;);
+(link_key == 0 && live_n == 1) ? (link_key = one_key; linked_id = one_id; master_live = 1;);
+(!linked_id && idle_id) ? (linked_id = idle_id;);
 linked_id ? gmem[linked_id * 524288 + 18] = now;
 (linked_id != last_linked_id || link_key != last_link_key) ? (
   view_reset_all_sync();
@@ -377,7 +382,11 @@ gfx_drawstr("Floop Master Control View");
 
 // Master ID selector
 gfx_setfont(1, #font_ui, f_sz_norm);
-linked_id ? sprintf(#lk_lbl, "ID %d v", linked_id) : strcpy(#lk_lbl, "No Master v");
+linked_id ? (
+  master_live ? sprintf(#lk_lbl, "ID %d v", linked_id) : sprintf(#lk_lbl, "ID %d (Idle) v", linked_id);
+) : (
+  strcpy(#lk_lbl, "No Master v");
+);
 gfx_measurestr(#lk_lbl, lw, lh);
 lx = mrg; ly = (header_h - lh) / 2;
 lbl_hov = mouse_x >= lx && mouse_x < lx + lw && mouse_y >= 0 && mouse_y < header_h;
@@ -429,7 +438,7 @@ menu_open ? (
   row = 0; id = 1;
   loop(8,
     z = id * 524288;
-    (gmem[z] == 7461 && now - gmem[z + 14] < 0.5) ? (
+    (gmem[z] == 7461 && now - gmem[z + 14] < 1.0) ? (
       iy = my + row * item_h;
       hov = mouse_x >= mx && mouse_x < mx + menu_w && mouse_y >= iy && mouse_y < iy + item_h;
       gfx_r=c_bg_r; gfx_g=c_bg_g; gfx_b=c_bg_b; gfx_a=1;
@@ -456,9 +465,10 @@ menu_open ? (
   live_n == 0 ? (
     gfx_r=0.92; gfx_g=0.92; gfx_b=0.92; gfx_a=0.5;
     gfx_setfont(1, #font_ui, f_sz_norm);
-    gfx_measurestr("No Master found", tw, th);
+    linked_id ? strcpy(#nm_lbl, "Master idle") : strcpy(#nm_lbl, "No Master found");
+    gfx_measurestr(#nm_lbl, tw, th);
     gfx_x = mx + floor(8*scale); gfx_y = my + (item_h - th) * 0.5;
-    gfx_drawstr("No Master found");
+    gfx_drawstr(#nm_lbl);
   );
 
   (picked || (click_trig && !in_menu)) ? menu_open = 0;

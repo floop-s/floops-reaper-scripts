@@ -1,6 +1,6 @@
 # Floop Master Control (Modular)
 
-![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Version](https://img.shields.io/badge/Version-1.2.0-green) ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Version](https://img.shields.io/badge/Version-1.2.1-green) ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
 Modular master monitoring and analysis suite for REAPER (JSFX).
 
@@ -152,6 +152,10 @@ Floop Master Control (Modular) is derived from the original Floop Master Control
 - FFT-based modules (Spectrum Analyzer, Spectrogram, Multi-band Phase) typically cost more than time-domain meters and controls.
 
 ## Changelog
+
+### v1.2.1
+
+- **Floop Master Control View**: keeps the layout visible in `Idle` state (`ID X (Idle)`) instead of clearing to `Master not found` when REAPER loses focus or closes the audio device.
 
 ### v1.2.0
 
